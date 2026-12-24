@@ -551,7 +551,7 @@ def record_cmd(ffmpeg, url, out, audio_codec):
     if audio_codec in ("aac","mp3"): audio = ["-map","0:a:0?","-c:a","copy"]
     elif audio_codec: audio = ["-map","0:a:0?","-c:a","aac","-b:a","64k"]
     else: audio = ["-an"]
-    return [ffmpeg,"-hide_banner","-loglevel","warning","-rtsp_transport","tcp",
+    return [ffmpeg,"-hide_banner","-loglevel","error","-rtsp_transport","tcp",
         "-timeout","10000000","-i",url,"-map","0:v:0"] + audio + [
         "-c:v","copy","-f","segment","-segment_time","600","-segment_format","mp4",
         "-segment_format_options","movflags=+frag_keyframe+empty_moov+default_base_moof",
