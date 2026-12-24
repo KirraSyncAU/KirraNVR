@@ -73,6 +73,26 @@ class CameraTests(unittest.TestCase):
         self.assertEqual(len(r["devices"]), 3)
         self.assertTrue(all(d["suggestions"] for d in r["devices"]))
 
+class OidcTests(unittest.TestCase):
+    def test_exchange(self):
+        import json as _j
+        calls=[]
+        class R:
+            def __init__(s,b): s.b=b
+            def read(s): return s.b
+            def __enter__(s): return s
+            def __exit__(s,*a): pass
+        orig=app.urllib.request.urlopen
+        def fake(req,timeout=0,context=None):
+            calls.append(req.full_url)
+            if req.full_url.endswith("/oidc/token"): return R(_j.dumps({"access_token":"t"}).encode())
+            return R(_j.dumps({"preferred_username":"rasel","groups":["admin"]}).encode())
+        app.urllib.request.urlopen=fake
+        try:
+            info=app.oidc_exchange({"issuer":"https://nas:8768","client_id":"kirranas-kirranvr","client_secret":"x"},"code","http://nas:8770/oidc/callback")
+        finally: app.urllib.request.urlopen=orig
+        self.assertEqual(info["preferred_username"],"rasel"); self.assertEqual(len(calls),2)
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -15,7 +15,8 @@ with brand/model/stream suggestions and one-click add, live view grid
 Stdlib only. ffmpeg used for snapshot/stream/record when available.
 """
 import argparse, base64, hashlib, html, ipaddress, json, os, re, secrets
-import shutil, socket, subprocess, sys, threading, time, urllib.request, urllib.error
+import shutil, socket, ssl, subprocess, sys, threading, time, urllib.request, urllib.error
+from urllib.parse import urlencode
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -311,7 +312,8 @@ def load_config():
             "alerts":{"webhook":"","email":"","on_motion":True,"on_offline":True},
             "oidc":{"issuer":os.environ.get("KIRRANVR_OIDC_ISSUER",""),
                     "client_id":os.environ.get("KIRRANVR_OIDC_CLIENT_ID","kirranas-kirranvr"),
-                    "client_secret":os.environ.get("KIRRANVR_OIDC_CLIENT_SECRET","")}}
+                    "client_secret":os.environ.get("KIRRANVR_OIDC_CLIENT_SECRET",""),
+                    "ca_file":os.environ.get("KIRRANVR_OIDC_CA_FILE","")}}
 
 def save_config(cfg):
     if DEMO:
@@ -773,6 +775,22 @@ def pam_auth(username, password):
     pam.pam_end(handle, 0)
     return ok
 
+
+def oidc_exchange(cfg, code, redirect_uri):
+    """Exchange auth code at KirraNAS, return userinfo dict or raise."""
+    ctx = ssl.create_default_context(cafile=cfg["ca_file"]) if cfg.get("ca_file") else None
+    data = urlencode({"grant_type":"authorization_code","code":code,
+        "redirect_uri":redirect_uri,"client_id":cfg["client_id"],
+        "client_secret":cfg.get("client_secret","")}).encode()
+    req = urllib.request.Request(cfg["issuer"].rstrip("/")+"/oidc/token", data=data,
+        headers={"Content-Type":"application/x-www-form-urlencoded"})
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        tok = json.loads(r.read())
+    req = urllib.request.Request(cfg["issuer"].rstrip("/")+"/oidc/userinfo",
+        headers={"Authorization":"Bearer "+tok["access_token"]})
+    with urllib.request.urlopen(req, timeout=15, context=ctx) as r:
+        return json.loads(r.read())
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def session(self):
@@ -807,6 +825,23 @@ class Handler(BaseHTTPRequestHandler):
                    f"&client_id={quote(cfg['client_id'])}&scope=openid%20profile"
                    f"&redirect_uri={quote('http://'+host+'/oidc/callback',safe='')}&state={state}")
             self.send_response(302); self.send_header("Location",url)
+            self.send_header("Content-Length","0"); self.end_headers(); return
+        if path == "/oidc/callback":
+            cfg = load_config()["oidc"]; q = parse_qs(urlparse(self.path).query)
+            code, state = q.get("code",[""])[0], q.get("state",[""])[0]
+            if not cfg.get("issuer") or not code or SESSIONS.pop("oidc:"+state,None) is None:
+                return self.send_html(LOGIN.format(err="KirraNAS sign-in failed — try again.",oidc=""),401)
+            host = self.headers.get("Host","localhost")
+            try:
+                info = oidc_exchange(cfg, code, "http://"+host+"/oidc/callback")
+            except Exception:
+                return self.send_html(LOGIN.format(err="KirraNAS sign-in failed — check issuer/CA.",oidc=""),401)
+            user = info.get("preferred_username") or info.get("sub") or "kirranas-user"
+            role = "admin" if "admin" in (info.get("groups") or []) else "user"
+            token = secrets.token_urlsafe(32)
+            SESSIONS[token] = {"username":user,"role":role,"source":"kirranas-oidc"}
+            self.send_response(302); self.send_header("Location","/")
+            self.send_header("Set-Cookie",f"kirranvr={token}; HttpOnly; Path=/; SameSite=Lax")
             self.send_header("Content-Length","0"); self.end_headers(); return
         if not self.session():
             if path.startswith("/api/"): return self.send_json({"error":"login required"},401)
