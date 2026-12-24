@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.3"
+VERSION = "0.2.4"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -457,8 +457,17 @@ def camera_action(data):
         if data.get("storage_path"): cfg["storage_path"]=data["storage_path"].strip()
         try: cfg["retention_days"]=max(1,min(365,int(data.get("retention_days",14))))
         except (TypeError,ValueError): pass
+        # Top slider = DEFAULT keep-days for new cameras; each camera's own
+        # Keep days overrides it. Applying to existing cameras is explicit.
+        applied=0
+        if data.get("apply_retention_all") in (True,"1",1):
+            for c in cfg["cameras"]:
+                c["retention_days"]=cfg["retention_days"]; applied+=1
         cfg["alerts"].update({k:data[k] for k in ("webhook","email") if k in data})
-        save_config(cfg); return {"ok":True,"message":"Settings saved"}
+        save_config(cfg)
+        msg="Settings saved."
+        if applied: msg+=f" Keep {cfg['retention_days']} days applied to {applied} camera(s)."
+        return {"ok":True,"message":msg}
     return {"ok":False,"error":"Unknown action"}
 
 def make_preview(url, username="", password="", sub_rtsp="", snapshot_url="", name="Camera"):
@@ -1038,9 +1047,14 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <button data-stab=alertcfg>Alerts</button><button data-stab=about>About</button></nav>
 <div class=card id=stab-rec><h3>Recording & storage</h3>
 <div class=row><label>Record to (pool/share folder)</label><input id=storage size=30>
-<label>Keep recordings (days)</label><input id=retention type=range min=1 max=90 value=14
+<button class=ghost onclick=browseStorage()>📁 Browse</button></div>
+<div id=browseBox></div>
+<div class=row><label>Default keep days (new cameras)</label><input id=retention type=range min=1 max=90 value=14
  oninput="retVal.textContent=this.value"><b id=retVal>14</b>
-<button onclick=saveSettings()>Save</button></div><div id=camSettings></div></div>
+<button onclick=saveSettings()>Save</button>
+<button class=ghost onclick=saveSettings(true)>Apply keep-days to all cameras</button></div>
+<p class=muted>Each camera below has its own <b>Keep days</b>, which overrides the default above — moving the slider alone does not change existing cameras. Per-camera <b>Quality</b> (Original / H.265 / Web 720p) is on each camera card; the same settings in the KirraNAS KirraNVR module sync here automatically.</p>
+<div id=camSettings></div></div>
 <div class=card id=stab-alertcfg style=display:none><h3>Alert delivery</h3>
 <div class=row><input id=webhook placeholder="Webhook URL (optional)" size=42>
 <input id=email placeholder="Alert email (optional)" size=28>
@@ -1245,9 +1259,21 @@ async function saveCam(id){const hours=[...document.querySelectorAll('#hours-'+i
   retention_days:$('#ret-'+id).value,record_quality:$('#qual-'+id).value,schedule_hours:hours,
   detect_motion:$('#mot-'+id).checked,detect_person:$('#per-'+id).checked,detect_vehicle:$('#veh-'+id).checked});
  alert(r.message||r.error);load();}
-async function saveSettings(){const r=await api('/api/cameras',{action:'settings',
+async function saveSettings(applyAll){const r=await api('/api/cameras',{action:'settings',
  storage_path:$('#storage').value,retention_days:$('#retention').value,
- webhook:$('#webhook').value,email:$('#email').value});alert(r.message||r.error);}
+ apply_retention_all:applyAll?'1':'0',
+ webhook:$('#webhook').value,email:$('#email').value});alert(r.message||r.error);if(applyAll)load();}
+async function browseStorage(path){const r=await api('/api/browse?path='+encodeURIComponent(path||''));
+ const box=$('#browseBox');
+ if(!r.ok){box.innerHTML='<div class=card>⚠️ '+esc(r.error)+'</div>';return;}
+ box.innerHTML='<div class=card><b>📁 Choose recording folder</b> <span class=muted>'+esc(r.message||r.path)+'</span>'+
+  (r.path?'<div class=row><button onclick="pickStorage(\''+esc(r.path)+'\')">✅ Record to '+esc(r.path)+'/kirranvr</button>'+
+   (r.parent!==undefined?'<button class=ghost onclick="browseStorage(\''+esc(r.parent)+'\')">⬆ Up</button>':'')+
+   '<button class=ghost onclick="document.getElementById(\'browseBox\').innerHTML=\'\'">Cancel</button></div>':'')+
+  r.dirs.map(d=>'<div class=row><button class=ghost style="text-align:left" onclick="browseStorage(\''+esc(d)+'\')">📁 '+esc(d)+' ›</button></div>').join('')+
+  (r.path&&!r.dirs.length?'<p class=muted>No sub-folders here — use ✅ above.</p>':'')+'</div>';}
+function pickStorage(p){$('#storage').value=p.replace(/\/+$/,'')+'/kirranvr';
+ $('#browseBox').innerHTML='';alert('Recordings will go to '+$('#storage').value+' — press Save');}
 
 function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
  i.dataset.eye=1;const w=document.createElement('span');
@@ -1392,6 +1418,9 @@ class Handler(BaseHTTPRequestHandler):
                 "cameras":[public_camera(c) for c in cfg["cameras"]],
                 "storage_path":cfg["storage_path"],"retention_days":cfg["retention_days"],
                 "alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2}),"brands":[p["brand"] for p in PROFILES],"version":VERSION,"demo":DEMO})
+        if path == "/api/browse":
+            q=parse_qs(urlparse(self.path).query)
+            return self.send_json(browse_dirs(q.get("path",[""])[0]))
         if path == "/api/recordings":
             q=parse_qs(urlparse(self.path).query)
             recs=list_recordings(cfg,q.get("camera",[""])[0],q.get("date",[""])[0])
@@ -1541,13 +1570,50 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(stop_recording(cam["id"]))
         return self.send_json({"error":"not found"},404)
 
+BROWSE_ROOTS=("/srv","/mnt","/home")
+def browse_dirs(path=""):
+    """Folder picker for Record-to: list sub-folders under pools/mounts/
+    homes only (the bundle mounts those). Never outside the roots."""
+    roots=[r for r in BROWSE_ROOTS if Path(r).is_dir()]
+    if DEMO: roots=["/srv","/mnt","/home"]
+    if not path:
+        return {"ok":True,"path":"","parent":"","dirs":roots,
+                "message":"Pools (/srv), mounts & shares (/mnt), home folders (/home)"}
+    p=Path(path)
+    try: rp=p.resolve()
+    except Exception: return {"ok":False,"error":"Bad folder path"}
+    if not any(str(rp)==r or str(rp).startswith(r+"/") for r in BROWSE_ROOTS):
+        return {"ok":False,"error":"Pick a folder under /srv (pools), /mnt (mounts) or /home"}
+    if not DEMO and not rp.is_dir():
+        return {"ok":False,"error":f"{path} is not a folder on this NAS"}
+    dirs=[]
+    if not DEMO:
+        try:
+            dirs=sorted(str(x) for x in rp.iterdir()
+                        if x.is_dir() and not x.name.startswith("."))
+        except OSError as ex:
+            return {"ok":False,"error":f"Cannot read {path}: {ex.strerror or ex}"}
+    parent=str(rp.parent)
+    if not any(parent==r or parent.startswith(r+"/") for r in BROWSE_ROOTS):
+        parent=""
+    return {"ok":True,"path":str(rp),"parent":parent,"dirs":dirs}
+
+def recorder_quality_changed(cam):
+    """True when a running recorder's quality no longer matches config —
+    e.g. quality was changed in the KirraNAS module, which syncs the
+    bundle config file; the scheduler then restarts that camera."""
+    h=REC_HEALTH.get(cam["id"],{})
+    return bool(h.get("quality")) and h["quality"]!=record_quality(cam)
+
 def scheduler_loop():
     while True:
         try:
             cfg = load_config()
             for cam in cfg["cameras"]:
                 running = cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None
-                if should_record(cam) and not running and not DEMO:
+                if running and should_record(cam) and recorder_quality_changed(cam) and not DEMO:
+                    stop_recording(cam["id"]); start_recording(cam,cfg,force=True)
+                elif should_record(cam) and not running and not DEMO:
                     start_recording(cam,cfg)
                 elif not should_record(cam) and running:
                     stop_recording(cam["id"])

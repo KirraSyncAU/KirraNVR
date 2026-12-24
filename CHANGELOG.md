@@ -1,4 +1,6 @@
 # Changelog
+## 0.2.4 — 25 Dec 2026
+KirraNAS module sync: cameras/settings changed in the KirraNAS KirraNVR module (quality, mode, retention, storage) sync into the bundle config, and the recorder restarts a camera within a minute when its quality changed externally. Settings: 📁 Browse picker for Record-to folder (pools/mounts/homes), top keep-days slider clarified as default for new cameras with explicit Apply-to-all (per-camera Keep days overrides). Reinstalling the bundle from KirraNAS now rebuilds the image so updates land (data/config kept).
 ## 0.2.3 — 25 Dec 2026
 Full-day playback: ▶ Play full day plays continuously across all segments (gaps skipped with notice), 24h timeline with moving playhead + day clock, coverage/gap summary, speeds to 16×. ⚡ Quick summary: timelapse of the whole recorded day at 60× (~24 min), 300× (~5 min, default) or 900× (~1½ min) — keyframe-only decode so it is fast on a NAS, progress bar, cached, plays in the preview window and exports as MP4. Motion-only highlights arrive with AI detection (phase 2).
 ## 0.2.2 — 25 Dec 2026

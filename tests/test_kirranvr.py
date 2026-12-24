@@ -226,3 +226,37 @@ class TestDayPlaybackSummary(unittest.TestCase):
             self.assertFalse(app.generate_day_summary(cfg,"","2026-12-25",300)["ok"])
             self.assertIsNone(app.summary_file(cfg,"abc","../2026-12-25-300x.mp4"))
             self.assertIsNone(app.summary_file(cfg,"abc","2026-12-25-999x.mp4"))
+
+class TestBrowseRetentionQualitySync(unittest.TestCase):
+    def test_browse_roots_and_traversal(self):
+        app.DEMO=True
+        r=app.browse_dirs("")
+        self.assertTrue(r["ok"]); self.assertEqual(r["dirs"],["/srv","/mnt","/home"])
+        self.assertTrue(app.browse_dirs("/srv/tank")["ok"])
+        self.assertFalse(app.browse_dirs("/etc")["ok"])
+        self.assertFalse(app.browse_dirs("/srv/../etc")["ok"])
+        app.DEMO=False
+    def test_apply_retention_all(self):
+        app.DEMO=True; app._DEMO_CFG=None
+        cfg=app.load_config()
+        cfg["cameras"]=[{"id":"a","name":"A","main_rtsp":"rtsp://x/1","retention_days":14},
+                        {"id":"b","name":"B","main_rtsp":"rtsp://x/2","retention_days":30}]
+        app.save_config(cfg)
+        r=app.camera_action({"action":"settings","retention_days":8})
+        self.assertEqual([c["retention_days"] for c in app.load_config()["cameras"]],[14,30])
+        r=app.camera_action({"action":"settings","retention_days":8,"apply_retention_all":"1"})
+        self.assertIn("applied to 2",r["message"])
+        self.assertEqual([c["retention_days"] for c in app.load_config()["cameras"]],[8,8])
+        app._DEMO_CFG=None; app.DEMO=False
+    def test_recorder_quality_changed(self):
+        cam={"id":"q1","record_quality":"web720"}
+        app.REC_HEALTH["q1"]={"quality":"original"}
+        self.assertTrue(app.recorder_quality_changed(cam))
+        app.REC_HEALTH["q1"]={"quality":"web720"}
+        self.assertFalse(app.recorder_quality_changed(cam))
+        app.REC_HEALTH.pop("q1",None)
+        self.assertFalse(app.recorder_quality_changed(cam))
+    def test_settings_ui_tokens(self):
+        for tok in ("browseStorage","Default keep days (new cameras)",
+                    "Apply keep-days to all cameras","/api/browse"):
+            self.assertIn(tok,app.PAGE)
