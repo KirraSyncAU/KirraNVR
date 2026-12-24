@@ -114,3 +114,17 @@ class UxTests(unittest.TestCase):
         self.assertEqual(m[0]["hour"],18.5)
         for token in ("wizSteps","brandSearch","timeline","alertsList","ptzHtml","draggable"):
             self.assertIn(token, app.PAGE)
+
+class TestMultiSubnetEye(unittest.TestCase):
+    def test_parse_cidrs(self):
+        self.assertEqual(app.parse_cidrs("192.168.22.0/24, 192.168.11.0/24")[0],
+                         ["192.168.22.0/24","192.168.11.0/24"])
+        self.assertEqual(app.parse_cidrs("192.168.22")[0],["192.168.22.0/24"])
+        self.assertTrue(app.parse_cidrs("bogus")[1])
+        self.assertTrue(app.parse_cidrs("10.0.0.0/8")[1])
+    def test_eye_and_subnet_ui(self):
+        self.assertIn("pwEyes", app.PAGE); self.assertIn("pwEyes", app.LOGIN)
+        self.assertIn("192.168.22.0/24", app.PAGE)
+    def test_nonstandard_rtsp_port_suggestion(self):
+        s=app.suggest({"ip":"192.168.22.50","ports":[10554],"rtsp_port":10554})
+        self.assertTrue(any(":10554/" in x["main_rtsp"] for x in s))

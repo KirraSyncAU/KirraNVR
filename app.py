@@ -77,7 +77,8 @@ PROFILES = [
 COMMON_RTSP_PATHS = ["/stream1","/stream2","/live","/h264","/videoMain",
   "/Streaming/Channels/101","/cam/realmonitor?channel=1&subtype=0",
   "/h264Preview_01_main","/axis-media/media.amp","/unicast/c1/s0/live"]
-CAMERA_PORTS = [554,8554,80,443,8000,8080,37777,2020,88,7447]
+RTSP_PORTS = [554,8554,10554,5544,7070,7447,2020]
+CAMERA_PORTS = RTSP_PORTS + [80,443,8000,8080,8081,8899,37777,34567,88,6036]
 
 def profile_for(text):
     t = (text or "").lower()
@@ -123,8 +124,9 @@ def suggest(found):
         candidates.append((PROFILES[1], 80, "port 8000 open (Hikvision-style)"))
     if 2020 in ports:
         candidates.append((PROFILES[5], 78, "ONVIF port 2020 open (Tapo-style)"))
-    if 554 in ports or 8554 in ports:
-        candidates.append((PROFILES[-1], 65, "RTSP port open"))
+    rtsp_port = found.get("rtsp_port") or next((x for x in RTSP_PORTS if x in ports), None)
+    if rtsp_port:
+        candidates.append((PROFILES[-1], 65, f"RTSP port {rtsp_port} open"))
     seen = set()
     for prof, conf, why in sorted(candidates, key=lambda c:-c[1]):
         if prof["brand"] in seen: continue
@@ -132,8 +134,9 @@ def suggest(found):
         out.append({"brand": prof["brand"], "confidence": min(conf,99), "why": why,
                     "name_suggestion": found.get("name") or
                         f"{prof['brand'].split(' ')[0]} {ip.rsplit('.',1)[-1]}",
-                    "ip": ip, "main_rtsp": rtsp_url(prof["main"], ip),
-                    "sub_rtsp": rtsp_url(prof["sub"], ip),
+                    "ip": ip,
+                    "main_rtsp": rtsp_url(prof["main"], ip).replace(":554/", f":{rtsp_port}/") if rtsp_port and rtsp_port != 554 else rtsp_url(prof["main"], ip),
+                    "sub_rtsp": rtsp_url(prof["sub"], ip).replace(":554/", f":{rtsp_port}/") if rtsp_port and rtsp_port != 554 else rtsp_url(prof["sub"], ip),
                     "snapshot_url": prof["snapshot"].format(host=ip, ch=1) if prof["snapshot"] else "",
                     "note": prof["note"],
                     "needs_credentials": True})
@@ -237,7 +240,28 @@ def _rtsp_options(ip, port=554):
     except OSError:
         return False, ""
 
-def scan_subnet(cidr, max_hosts=254):
+def parse_cidrs(text):
+    """Accept one/many subnets: comma/space/semicolon separated, bare IP
+    (=/32) or 192.168.22 (=192.168.22.0/24). Returns (cidrs, error)."""
+    if isinstance(text, (list, tuple)): text = ",".join(str(x) for x in text)
+    parts = [x.strip() for x in re.split(r"[,;\s]+", str(text or "")) if x.strip()]
+    out, total = [], 0
+    for part in parts:
+        cand = part
+        if "/" not in cand:
+            octets = cand.split(".")
+            if len(octets) == 3 and all(o.isdigit() for o in octets): cand += ".0/24"
+            elif len(octets) == 4 and all(o.isdigit() for o in octets): cand += "/32"
+        try: net = ipaddress.ip_network(cand, strict=False)
+        except ValueError: return [], f"Invalid network '{part}' — use e.g. 192.168.22.0/24"
+        if net.num_addresses > 1024:
+            return [], f"Network {part} too large — scan /22 or smaller (max 1024 addresses)"
+        total += net.num_addresses
+        if total > 2048: return [], "Too many addresses — max 2048 per scan"
+        if str(net) not in out: out.append(str(net))
+    return out, ""
+
+def scan_subnet(cidr, max_hosts=1024):
     try:
         net = ipaddress.ip_network(cidr, strict=False)
     except ValueError:
@@ -245,14 +269,18 @@ def scan_subnet(cidr, max_hosts=254):
     hosts = [str(h) for h in net.hosts()][:max_hosts]
     def check(ip):
         ports = [p for p in CAMERA_PORTS if _tcp_open(ip,p)]
-        if not (554 in ports or 8554 in ports or 37777 in ports or 8000 in ports):
-            return None
+        if not ports: return None
+        rtsp_hits = [(p,)+_rtsp_options(ip,p) for p in RTSP_PORTS if p in ports]
+        rtsp_ok = [h for h in rtsp_hits if h[1]]
+        known = {37777,34567,8000,8899,6036,2020,7447} & set(ports)
+        if not rtsp_ok and not known: return None
         dev = {"ip":ip,"source":"scan","ports":ports,"name":""}
         for p in (80,8080,88):
             if p in ports:
                 dev.update(_http_banner(ip,p)); break
-        ok, line = _rtsp_options(ip, 554 if 554 in ports else 8554)
-        dev["rtsp_responds"] = ok; dev["rtsp_banner"] = line
+        dev["rtsp_responds"] = bool(rtsp_ok)
+        dev["rtsp_port"] = rtsp_ok[0][0] if rtsp_ok else next((p for p in RTSP_PORTS if p in ports), 554)
+        dev["rtsp_banner"] = rtsp_ok[0][2] if rtsp_ok else ""
         try: dev["hostname"] = socket.gethostbyaddr(ip)[0]
         except OSError: dev["hostname"] = ""
         return dev
@@ -281,14 +309,19 @@ DEMO_DEVICES = [
 ]
 
 def discover(cidr=None):
+    cidrs, err = parse_cidrs(cidr)
+    if err: return {"ok":False,"error":err,"devices":[]}
+    if not cidrs: cidrs = [lan_cidr()]
     if DEMO:
         devices = [dict(d) for d in DEMO_DEVICES]
     else:
         merged = {}
         for dev in discover_onvif() + discover_mdns():
             merged.setdefault(dev["ip"], dev).update({k:v for k,v in dev.items() if v})
-        scan = scan_subnet(cidr or lan_cidr())
-        for dev in scan.get("devices",[]):
+        scanned = []
+        for one in cidrs:
+            scanned += scan_subnet(one).get("devices",[])
+        for dev in scanned:
             if dev["ip"] in merged:
                 merged[dev["ip"]].update({k:v for k,v in dev.items() if v})
                 merged[dev["ip"]]["source"] += "+scan"
@@ -297,8 +330,8 @@ def discover(cidr=None):
         devices = list(merged.values())
     for d in devices:
         d["suggestions"] = suggest(d)
-    return {"ok":True,"cidr":cidr or lan_cidr(),"devices":devices,
-            "message":f"Found {len(devices)} possible camera(s). Pick a suggestion to add in one click."}
+    return {"ok":True,"cidr":", ".join(cidrs),"cidrs":cidrs,"devices":devices,
+            "message":f"Scanned {', '.join(cidrs)} — found {len(devices)} possible camera(s). Pick a suggestion to add in one click."}
 
 # ---------------------------------------------------------------- config
 _DEMO_CFG = None
@@ -591,7 +624,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <div class=card><h2 style=margin-top:0>➕ Add a camera — the easy way</h2>
 <div class=steps id=wizSteps><span class="step on">1 · Discover</span><span class=step>2 · Choose camera</span>
 <span class=step>3 · Username & test</span><span class=step>4 · Done 🎉</span></div>
-<div class=row><input id=cidr placeholder="Network e.g. 192.168.11.0/24" size=24>
+<div class=row><input id=cidr placeholder="Networks e.g. 192.168.11.0/24, 192.168.22.0/24" size=38 title="One or more camera networks, comma separated. Blank = this network.">
 <button onclick=discover()>🔍 Discover cameras</button>
 <input id=brandSearch placeholder="Search brand e.g. Hikvision, Reolink, Tapo…" size=34 oninput=renderFound()>
 <span id=discMsg class=muted></span></div>
@@ -735,6 +768,19 @@ async function saveCam(id){const hours=[...document.querySelectorAll('#hours-'+i
 async function saveSettings(){const r=await api('/api/cameras',{action:'settings',
  storage_path:$('#storage').value,retention_days:$('#retention').value,
  webhook:$('#webhook').value,email:$('#email').value});alert(r.message||r.error);}
+
+function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
+ i.dataset.eye=1;const w=document.createElement('span');
+ w.style.cssText='position:relative;display:inline-flex;flex:'+(i.style.flex||'0 1 auto');
+ i.parentNode.insertBefore(w,i);w.appendChild(i);i.style.paddingRight='38px';i.style.width='100%';
+ const b=document.createElement('button');b.type='button';b.textContent='👁';b.title='Show/hide password';
+ b.setAttribute('aria-label','Show/hide password');
+ b.style.cssText='position:absolute;right:4px;top:50%;transform:translateY(-50%);margin:0;padding:2px 6px;background:transparent;border:0;cursor:pointer;font-size:15px';
+ b.onclick=()=>{i.type=i.type=='password'?'text':'password';b.textContent=i.type=='password'?'👁':'🙈';i.focus();};
+ w.appendChild(b);});}
+new MutationObserver(()=>pwEyes()).observe(document.body,{childList:true,subtree:true});
+document.addEventListener('DOMContentLoaded',()=>pwEyes());pwEyes();
+
 load();setInterval(()=>{document.querySelectorAll('.cam img').forEach(i=>{i.src=i.src.split('?')[0]+'?t='+Date.now()})},15000);
 </script></body></html>
 """
@@ -746,7 +792,19 @@ button{background:#e8b64c;border:0;font-weight:700}.tag{color:#e8b64c}</style></
 <form method=POST action=/login><h1>📹 KirraNVR</h1><p class=tag>Open source · No limitations · No subscription</p>
 <p>{err}</p><input name=username placeholder=Username required>
 <input name=password type=password placeholder=Password required><button>Login</button>
-<p style=color:#cbbcff;font-size:13px>Use your KirraNAS / Linux account.{oidc}</p></form></body></html>"""
+<p style=color:#cbbcff;font-size:13px>Use your KirraNAS / Linux account.{oidc}</p></form><script>
+function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
+ i.dataset.eye=1;const w=document.createElement('span');
+ w.style.cssText='position:relative;display:inline-flex;flex:'+(i.style.flex||'0 1 auto');
+ i.parentNode.insertBefore(w,i);w.appendChild(i);i.style.paddingRight='38px';i.style.width='100%';
+ const b=document.createElement('button');b.type='button';b.textContent='👁';b.title='Show/hide password';
+ b.setAttribute('aria-label','Show/hide password');
+ b.style.cssText='position:absolute;right:4px;top:50%;transform:translateY(-50%);margin:0;padding:2px 6px;background:transparent;border:0;cursor:pointer;font-size:15px';
+ b.onclick=()=>{i.type=i.type=='password'?'text':'password';b.textContent=i.type=='password'?'👁':'🙈';i.focus();};
+ w.appendChild(b);});}
+new MutationObserver(()=>pwEyes()).observe(document.body,{childList:true,subtree:true});
+document.addEventListener('DOMContentLoaded',()=>pwEyes());pwEyes();
+</script></body></html>"""
 
 def pam_auth(username, password):
     """Host PAM login (same approach as KirraNAS/KirraDisk)."""
@@ -815,7 +873,7 @@ class Handler(BaseHTTPRequestHandler):
             oidc = ""
             if load_config().get("oidc",{}).get("issuer"):
                 oidc = '<br><a href="/oidc/login" style=color:#e8b64c>Continue with KirraNAS</a>'
-            return self.send_html(LOGIN.format(err="", oidc=oidc))
+            return self.send_html(LOGIN.replace("{err}","").replace("{oidc}",oidc))
         if path == "/oidc/login":
             cfg = load_config()["oidc"]
             if not cfg.get("issuer"): return self.send_json({"error":"OIDC not configured"},404)
@@ -830,12 +888,12 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config()["oidc"]; q = parse_qs(urlparse(self.path).query)
             code, state = q.get("code",[""])[0], q.get("state",[""])[0]
             if not cfg.get("issuer") or not code or SESSIONS.pop("oidc:"+state,None) is None:
-                return self.send_html(LOGIN.format(err="KirraNAS sign-in failed — try again.",oidc=""),401)
+                return self.send_html(LOGIN.replace("{err}","KirraNAS sign-in failed — try again.").replace("{oidc}",""),401)
             host = self.headers.get("Host","localhost")
             try:
                 info = oidc_exchange(cfg, code, "http://"+host+"/oidc/callback")
             except Exception:
-                return self.send_html(LOGIN.format(err="KirraNAS sign-in failed — check issuer/CA.",oidc=""),401)
+                return self.send_html(LOGIN.replace("{err}","KirraNAS sign-in failed — check issuer/CA.").replace("{oidc}",""),401)
             user = info.get("preferred_username") or info.get("sub") or "kirranas-user"
             role = "admin" if "admin" in (info.get("groups") or []) else "user"
             token = secrets.token_urlsafe(32)
@@ -909,7 +967,7 @@ class Handler(BaseHTTPRequestHandler):
             user, pw = form.get("username",""), form.get("password","")
             ok = (DEMO and user=="demo" and pw=="demo") or (not DEMO and pam_auth(user,pw))
             if not ok:
-                return self.send_html(LOGIN.format(err="Login failed — check username/password.",oidc=""),401)
+                return self.send_html(LOGIN.replace("{err}","Login failed — check username/password.").replace("{oidc}",""),401)
             token = secrets.token_urlsafe(24)
             SESSIONS[token] = {"username":user,"role":"admin"}
             self.send_response(302); self.send_header("Location","/")
