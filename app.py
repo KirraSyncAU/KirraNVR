@@ -24,7 +24,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 LOCK = threading.Lock()
@@ -413,6 +413,34 @@ def test_stream(url, username="", password=""):
         return {"ok":ok,"message":line or "RTSP port answered" if ok else "No RTSP answer"}
     return {"ok":False,"error":"Invalid RTSP URL"}
 
+
+# ---------------------------------------------------------------- UX state
+def demo_alerts():
+    return [{"time":"18:42","camera":"Front Door","kind":"person","message":"Person detected (demo)"},
+            {"time":"17:15","camera":"Driveway","kind":"motion","message":"Motion detected (demo)"},
+            {"time":"09:03","camera":"Backyard","kind":"offline","message":"Camera offline 2 min (demo)"}]
+def alerts_list(cfg=None):
+    cfg=cfg or load_config()
+    if DEMO: return demo_alerts()
+    return cfg.get("alerts_log",[])
+def save_layout(order, cols=2):
+    cfg=load_config(); ids=[c["id"] for c in cfg["cameras"]]
+    order=[i for i in order if i in ids]+[i for i in ids if i not in order]
+    cfg["layout"]={"order":order,"cols":max(1,min(4,int(cols)))}
+    cfg["cameras"].sort(key=lambda c: order.index(c["id"]))
+    save_config(cfg); return {"ok":True,"layout":cfg["layout"]}
+def ptz_action(cam_id, direction):
+    if direction not in ("up","down","left","right","zoom-in","zoom-out","home","preset"):
+        return {"ok":False,"error":"Unknown PTZ direction"}
+    return {"ok":True,"placeholder":True,
+      "message":f"PTZ {direction}: ONVIF PTZ control arrives phase 2 — controls shown so layout is ready."}
+def timeline_markers(recordings):
+    out=[]
+    for r in recordings:
+        m=re.search(r"_(\d{2})-(\d{2})", r.get("file",""))
+        if m: out.append({"camera":r["camera"],"hour":int(m.group(1))+int(m.group(2))/60,"file":r["file"]})
+    return out
+
 # ---------------------------------------------------------------- recording
 def should_record(cam, when=None):
     if not cam.get("enabled",True) or cam.get("record_mode")=="off": return False
@@ -516,71 +544,129 @@ PAGE = r"""<!doctype html><html><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
 <title>KirraNVR — easy cameras for KirraNAS</title><style>
 body{font-family:system-ui;background:#17102b;color:#f3efff;margin:0}
-header{background:#241a45;padding:14px 20px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+header{background:#241a45;padding:12px 18px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:5}
 header b{font-size:22px}.tag{color:#e8b64c;font-size:13px}
-main{padding:18px;max-width:1200px;margin:auto}
+nav.tabs{display:flex;gap:6px;flex-wrap:wrap}nav.tabs button{background:#33265e;color:#fff}
+nav.tabs button.on{background:#e8b64c;color:#17102b}
+main{padding:16px;max-width:1280px;margin:auto}
 button{background:#e8b64c;border:0;padding:9px 14px;border-radius:9px;font-weight:700;cursor:pointer}
 button.ghost{background:#33265e;color:#fff}button.danger{background:#b33;color:#fff}
 input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radius:8px;padding:9px;margin:4px}
 .card{background:#241a45;border-radius:14px;padding:16px;margin:12px 0}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px}
-.cam img{width:100%;border-radius:10px;background:#000;aspect-ratio:16/9;object-fit:cover}
+.grid{display:grid;gap:12px}.grid.c1{grid-template-columns:1fr}.grid.c2{grid-template-columns:repeat(2,1fr)}
+.grid.c3{grid-template-columns:repeat(3,1fr)}.grid.c4{grid-template-columns:repeat(4,1fr)}
+@media(max-width:760px){.grid{grid-template-columns:1fr!important}}
+.cam{cursor:grab}.cam.drag{opacity:.45;outline:2px dashed #e8b64c}.cam img,.thumb{width:100%;border-radius:10px;background:#000;aspect-ratio:16/9;object-fit:cover}
 .muted{color:#cbbcff;font-size:13px}.conf{color:#7ee787;font-weight:700}
-h2{margin:22px 0 8px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-label{font-size:13px;color:#cbbcff}input[type=range]{accent-color:#e8b64c}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}label{font-size:13px;color:#cbbcff}
 .hour{padding:5px 8px;border-radius:7px;background:#33265e;cursor:pointer;font-size:12px}
 .hour.on{background:#e8b64c;color:#17102b;font-weight:700}
+.steps{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}.step{padding:7px 12px;border-radius:999px;background:#33265e;font-size:13px}
+.step.on{background:#e8b64c;color:#17102b;font-weight:700}.step.done{background:#2e7d4f;color:#fff}
+.ptz{display:grid;grid-template-columns:repeat(3,42px);gap:4px}.ptz button{padding:7px 0}
+.timeline{position:relative;height:54px;background:#120b26;border-radius:10px;margin:10px 0;overflow:hidden}
+.timeline .bar{position:absolute;top:22px;height:12px;background:#e8b64c;border-radius:6px;min-width:8px}
+.timeline .now{position:absolute;top:0;bottom:0;width:2px;background:#ff5a5a}
+.timeline span{position:absolute;top:3px;font-size:10px;color:#cbbcff}
+.alert{display:flex;gap:10px;padding:10px;border-bottom:1px solid #33265e}
+.tabpane{display:none}.tabpane.on{display:block}
 </style></head><body>
-<header><b>📹 KirraNVR</b><span class=tag>Auto-discover cameras · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><span class=tag>Auto-discover · one-click add · no subscription</span>
+<nav class=tabs id=tabs>
+<button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
+<button data-tab=playback>🎞️ Playback</button><button data-tab=alerts>🔔 Alerts</button>
+<button data-tab=settings>⚙️ Settings</button></nav>
 <span style=flex:1></span><span class=muted id=who></span><a href=/logout style=color:#e8b64c>Logout</a></header>
 <main>
-<h2>Live view</h2><div class=grid id=live></div>
+<section class="tabpane on" id=pane-live>
+<div class=row><h2 style=margin:6px 0>Live view</h2><span class=muted>Drag tiles to arrange your wall</span>
+<span style=flex:1></span><label>Layout</label>
+<select id=cols onchange=setCols(this.value)><option value=1>1 × 1</option><option value=2 selected>2 × 2</option>
+<option value=3>3 × 3</option><option value=4>4 × 4</option></select></div>
+<div class="grid c2" id=live></div></section>
+
+<section class=tabpane id=pane-add>
 <div class=card><h2 style=margin-top:0>➕ Add a camera — the easy way</h2>
-<p class=muted>Step 1: Discover. KirraNVR searches ONVIF, mDNS and your network for cameras.
-Step 2: pick a suggestion. Step 3: enter the camera username/password and test. Done.</p>
+<div class=steps id=wizSteps><span class="step on">1 · Discover</span><span class=step>2 · Choose camera</span>
+<span class=step>3 · Username & test</span><span class=step>4 · Done 🎉</span></div>
 <div class=row><input id=cidr placeholder="Network e.g. 192.168.11.0/24" size=24>
-<button onclick=discover()>🔍 Discover cameras</button><span id=discMsg class=muted></span></div>
+<button onclick=discover()>🔍 Discover cameras</button>
+<input id=brandSearch placeholder="Search brand e.g. Hikvision, Reolink, Tapo…" size=34 oninput=renderFound()>
+<span id=discMsg class=muted></span></div>
 <div id=found></div>
 <details><summary>Manual add (paste an RTSP URL)</summary>
 <div class=row><input id=mName placeholder="Name e.g. Driveway" size=18>
 <input id=mUrl placeholder="rtsp://192.168.1.50:554/stream1" size=42>
 <input id=mUser placeholder=Username size=14><input id=mPass type=password placeholder=Password size=14>
 <button onclick=manualAdd()>Add</button><button class=ghost onclick=testManual()>Test stream</button></div>
-<div id=manualMsg class=muted></div></details></div>
+<div id=manualMsg class=muted></div></details></div></section>
 
-<div class=card><h2 style=margin-top:0>⚙️ Recording & storage</h2>
+<section class=tabpane id=pane-playback>
+<div class=card><h2 style=margin-top:0>🎞️ Playback timeline</h2>
+<p class=muted>Gold bars = recordings today. Drag the time slider; recordings list below.</p>
+<div class=timeline id=timeline></div>
+<div class=row><span>00:00</span><input id=tlRange type=range min=0 max=24 step=0.25 value=18 style=flex:1
+ oninput="tlLabel.textContent=fmtHour(this.value)"><b id=tlLabel>18:00</b>
+<button class=ghost onclick=load()>↻ Refresh</button></div>
+<div id=recordings class=muted>Loading…</div></div></section>
+
+<section class=tabpane id=pane-alerts>
+<div class=card><h2 style=margin-top:0>🔔 Alerts</h2><div id=alertsList class=muted>Loading…</div>
+<p class=muted>Motion/person/vehicle AI arrives phase 2 (local). Offline alerts use webhook/email in Settings.</p></div></section>
+
+<section class=tabpane id=pane-settings>
+<nav class=tabs id=setTabs><button data-stab=rec class=on>Recording</button>
+<button data-stab=alertcfg>Alerts</button><button data-stab=about>About</button></nav>
+<div class=card id=stab-rec><h3>Recording & storage</h3>
 <div class=row><label>Record to (pool/share folder)</label><input id=storage size=30>
 <label>Keep recordings (days)</label><input id=retention type=range min=1 max=90 value=14
  oninput="retVal.textContent=this.value"><b id=retVal>14</b>
-<button onclick=saveSettings()>Save</button></div>
-<p class=muted>Per camera below: record always, on a schedule (tap hours), motion/AI (phase 2), or off.
-Old recordings are deleted automatically after the retention period.</p>
-<div id=camSettings></div></div>
-
-<div class=card><h2 style=margin-top:0>🎞️ Recordings</h2><div id=recordings class=muted>Loading…</div></div>
-<div class=card><h2 style=margin-top:0>🔔 Alerts</h2>
+<button onclick=saveSettings()>Save</button></div><div id=camSettings></div></div>
+<div class=card id=stab-alertcfg style=display:none><h3>Alert delivery</h3>
 <div class=row><input id=webhook placeholder="Webhook URL (optional)" size=42>
 <input id=email placeholder="Alert email (optional)" size=28>
-<button onclick=saveSettings()>Save alerts</button></div>
-<p class=muted>Motion/person/vehicle detection and alerts arrive in phase 2 (local AI, Frigate-style).
-Camera-offline alerts use the webhook/email above.</p></div>
-<p class=muted>KirraNVR by KirraSyncAU — led by founder Rasel Mahmud, developed by Ashi and Arizrah.
-Open source · No limitations · No subscription. Only record cameras you own or may monitor.</p>
+<button onclick=saveSettings()>Save alerts</button></div></div>
+<div class=card id=stab-about style=display:none><h3>About KirraNVR</h3>
+<p class=muted>By KirraSyncAU — led by founder Rasel Mahmud, developed by Ashi and Arizrah.
+Open source · No limitations · No subscription. Only record cameras you own or may monitor.
+Put cameras on a separate VLAN with no internet where possible.</p></div></section>
 </main><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[];
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function fmtHour(v){const h=Math.floor(v),m=Math.round((v-h)*60);return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')}
+document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x==b));
+ document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-'+b.dataset.tab));});
+document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
+ ['rec','alertcfg','about'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
+function wizStep(n){document.querySelectorAll('#wizSteps .step').forEach((e,i)=>{
+ e.className='step'+(i<n-1?' done':i==n-1?' on':'');});}
+function setCols(v){$('#live').className='grid c'+v;saveLayout();}
+async function saveLayout(){const order=[...document.querySelectorAll('#live .cam')].map(e=>e.dataset.id);
+ await api('/api/layout',{order,cols:+$('#cols').value});}
+function ptzHtml(id){const b=(d,t)=>`<button class=ghost title="PTZ ${d} (phase 2)" onclick="ptz('${id}','${d}')">${t}</button>`;
+ return `<div class=ptz>${b('zoom-out','−')}${b('up','▲')}${b('zoom-in','+')}${b('left','◀')}${b('home','⌂')}${b('right','▶')}<span></span>${b('down','▼')}<span></span></div>`;}
+async function ptz(id,d){const r=await api('/api/ptz',{id,direction:d});alert(r.message||r.error);}
 async function load(){const s=await api('/api/state');cams=s.cameras;$('#who').textContent=s.user||'';
  $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;
  $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
- $('#live').innerHTML=cams.length?cams.map(c=>`<div class="card cam"><b>${esc(c.name)}</b>
-  <span class=muted>${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'}</span>
+ const cols=(s.layout&&s.layout.cols)||2;$('#cols').value=cols;
+ $('#live').className='grid c'+cols;
+ $('#live').innerHTML=cams.length?cams.map(c=>`<div class="card cam" draggable=true data-id="${c.id}">
+  <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'}</span></div>
   <img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt="">
-  <div class=row><button class=ghost onclick="refreshSnap(this,'${c.id}')">↻ Snapshot</button>
-  <a href="/api/cameras/${c.id}/live" target=_blank><button class=ghost>▶ Live (MJPEG)</button></a>
+  <div class=row style="align-items:flex-start"><div class=row>
+  <button class=ghost onclick="refreshSnap(this,'${c.id}')">↻ Snapshot</button>
+  <a href="/api/cameras/${c.id}/live" target=_blank><button class=ghost>▶ Live</button></a>
   <button class=ghost onclick="rec('${c.id}','${c.recording?'stop':'start'}')">${c.recording?'⏹ Stop':'🔴 Record'}</button>
-  <button class=danger onclick="delCam('${c.id}')">Remove</button></div></div>`).join('')
-  :'<div class=card>No cameras yet — press <b>Discover cameras</b> below. 👇</div>';
+  <button class=danger onclick="delCam('${c.id}')">Remove</button></div>${ptzHtml(c.id)}</div></div>`).join('')
+  :'<div class=card>No cameras yet — open <b>➕ Add camera</b> and press Discover. 👇</div>';
+ document.querySelectorAll('#live .cam').forEach(el=>{
+  el.ondragstart=()=>el.classList.add('drag');el.ondragend=()=>{el.classList.remove('drag');saveLayout();};
+  el.ondragover=e=>{e.preventDefault();const drag=document.querySelector('.cam.drag');
+   if(drag&&drag!=el)el.parentNode.insertBefore(drag,el);};});
  $('#camSettings').innerHTML=cams.map(c=>`<div class=card><b>${esc(c.name)}</b>
   <div class=row><label>Record</label><select id=mode-${c.id}>
    ${['always','schedule','motion','off'].map(m=>`<option ${c.record_mode==m?'selected':''}>${m}</option>`).join('')}</select>
@@ -591,35 +677,49 @@ async function load(){const s=await api('/api/state');cams=s.cameras;$('#who').t
   <button onclick="saveCam('${c.id}')">Save</button></div>
   <div class=row id=hours-${c.id}>${[...Array(24).keys()].map(h=>
    `<span class="hour ${c.schedule_hours.includes(h)?'on':''}" onclick=this.classList.toggle('on')>${h}</span>`).join('')}</div>
-  <div class=muted>Schedule hours (only used in schedule mode) · stream: ${esc(c.main_rtsp_masked)}</div></div>`).join('');
- const recs=await api('/api/recordings');
+  <div class=muted>Schedule hours · stream: ${esc(c.main_rtsp_masked)}</div></div>`).join('');
+ $('#alertsList').innerHTML=(s.alerts_log||[]).length?s.alerts_log.map(a=>
+  `<div class=alert><span>${a.kind=='person'?'🚶':a.kind=='offline'?'⚠️':'👁️'}</span>
+   <b>${esc(a.time)}</b><span><b>${esc(a.camera)}</b> — ${esc(a.message)}</span></div>`).join('')
+  :'No alerts yet.';
+ const rr=await api('/api/recordings');const recs=rr.recordings||rr,markers=rr.markers||[];
+ $('#timeline').innerHTML=[0,6,12,18,24].map(h=>`<span style="left:${h/24*100}%">${fmtHour(h)}</span>`).join('')
+  +markers.map(m=>`<div class=bar title="${esc(m.camera)} ${esc(m.file)}" style="left:${m.hour/24*100}%;width:3%"></div>`).join('')
+  +`<div class=now style="left:${(new Date().getHours()+new Date().getMinutes()/60)/24*100}%"></div>`;
  $('#recordings').innerHTML=recs.length?recs.map(r=>`🎞️ ${esc(r.camera)} — ${esc(r.file)} (${r.size_mb} MB)`).join('<br>'):'No recordings yet.';}
 function refreshSnap(btn,id){btn.closest('.cam').querySelector('img').src=`/api/cameras/${id}/snapshot?t=${Date.now()}`}
-async function discover(){$('#discMsg').textContent='Searching ONVIF + mDNS + network…';
+async function discover(){wizStep(1);$('#discMsg').textContent='Searching ONVIF + mDNS + network…';
  const r=await api('/api/discover',{cidr:$('#cidr').value});foundDevs=r.devices||[];
- $('#discMsg').textContent=r.message||r.error||'';
- $('#found').innerHTML=foundDevs.map((d,di)=>`<div class=card><b>📷 ${esc(d.name||d.hostname||d.ip)}</b>
-  <span class=muted>${esc(d.ip)} · found via ${esc(d.source)} · ports ${d.ports.join(', ')}</span>
-  ${d.suggestions.map((s,si)=>`<div class=row style="margin-top:8px">
-   <span class=conf>${s.confidence}%</span><b>${esc(s.brand)}</b><span class=muted>${esc(s.why)}</span>
-   <input id=nm-${di}-${si} value="${esc(s.name_suggestion)}" size=16>
-   <input id=un-${di}-${si} placeholder=Camera username size=15>
-   <input id=pw-${di}-${si} type=password placeholder=Camera password size=15>
-   <button onclick="addSugg(${di},${si})">➕ Add this camera</button>
-   <button class=ghost onclick="testSugg(${di},${si})">Test</button></div>
-   <div class=muted>${esc(s.main_rtsp)}${s.note?' · '+esc(s.note):''}</div>`).join('')}
-  <div id=msg-${di} class=muted></div></div>`).join('')||'<p class=muted>No cameras found. Check cameras are on the same network, or use manual add.</p>';}
-async function testSugg(di,si){const s=foundDevs[di].suggestions[si];
+ $('#discMsg').textContent=r.message||r.error||'';wizStep(foundDevs.length?2:1);renderFound();}
+function renderFound(){const q=($('#brandSearch').value||'').toLowerCase();
+ $('#found').innerHTML=foundDevs.map((d,di)=>{
+  const sugg=d.suggestions.map((s,si)=>({s,si})).filter(({s})=>!q||s.brand.toLowerCase().includes(q));
+  if(q&&!sugg.length)return '';
+  return `<div class=card><div class=row style="align-items:flex-start">
+   <img class=thumb style="width:220px" src="/api/thumb?name=${encodeURIComponent(d.name||d.hostname||d.ip)}" alt="Camera preview">
+   <div style=flex:1><b>📷 ${esc(d.name||d.hostname||d.ip)}</b>
+   <span class=muted>${esc(d.ip)} · found via ${esc(d.source)} · ports ${d.ports.join(', ')}</span>
+   ${sugg.map(({s,si})=>`<div class=row style="margin-top:8px">
+    <span class=conf>${s.confidence}%</span><b>${esc(s.brand)}</b><span class=muted>${esc(s.why)}</span>
+    <input id=nm-${di}-${si} value="${esc(s.name_suggestion)}" size=16>
+    <input id=un-${di}-${si} placeholder=Username size=14 onfocus=wizStep(3)>
+    <input id=pw-${di}-${si} type=password placeholder=Password size=14>
+    <button onclick="addSugg(${di},${si})">➕ Add this camera</button>
+    <button class=ghost onclick="testSugg(${di},${si})">Test</button></div>
+    <div class=muted>${esc(s.main_rtsp)}${s.note?' · '+esc(s.note):''}</div>`).join('')}
+   <div id=msg-${di} class=muted></div></div></div></div>`;}).join('')
+  ||'<p class=muted>No cameras match. Clear brand search, check same network, or use manual add.</p>';}
+async function testSugg(di,si){wizStep(3);const s=foundDevs[di].suggestions[si];
  const r=await api('/api/test',{url:s.main_rtsp,username:$('#un-'+di+'-'+si).value,password:$('#pw-'+di+'-'+si).value});
  $('#msg-'+di).textContent=r.message||r.error||'';}
 async function addSugg(di,si){const s=foundDevs[di].suggestions[si];
  const r=await api('/api/cameras',{action:'add',name:$('#nm-'+di+'-'+si).value,brand:s.brand,ip:s.ip,
   main_rtsp:s.main_rtsp,sub_rtsp:s.sub_rtsp,snapshot_url:s.snapshot_url,
   username:$('#un-'+di+'-'+si).value,password:$('#pw-'+di+'-'+si).value});
- $('#msg-'+di).textContent=r.message||r.error||'';if(r.ok)load();}
+ $('#msg-'+di).textContent=r.message||r.error||'';if(r.ok){wizStep(4);load();}}
 async function manualAdd(){const r=await api('/api/cameras',{action:'add',name:$('#mName').value,
  main_rtsp:$('#mUrl').value,username:$('#mUser').value,password:$('#mPass').value});
- $('#manualMsg').textContent=r.message||r.error||'';if(r.ok)load();}
+ $('#manualMsg').textContent=r.message||r.error||'';if(r.ok){wizStep(4);load();}}
 async function testManual(){const r=await api('/api/test',{url:$('#mUrl').value,username:$('#mUser').value,password:$('#mPass').value});
  $('#manualMsg').textContent=r.message||r.error||'';}
 async function delCam(id){if(confirm('Remove this camera? Recordings are kept.')){
@@ -634,7 +734,8 @@ async function saveSettings(){const r=await api('/api/cameras',{action:'settings
  storage_path:$('#storage').value,retention_days:$('#retention').value,
  webhook:$('#webhook').value,email:$('#email').value});alert(r.message||r.error);}
 load();setInterval(()=>{document.querySelectorAll('.cam img').forEach(i=>{i.src=i.src.split('?')[0]+'?t='+Date.now()})},15000);
-</script></body></html>"""
+</script></body></html>
+"""
 
 LOGIN = """<!doctype html><html><head><meta charset=utf-8><title>KirraNVR login</title>
 <style>body{font-family:system-ui;background:#17102b;color:#fff;display:grid;place-items:center;height:100vh}
@@ -717,8 +818,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"user":self.session().get("username"),
                 "cameras":[public_camera(c) for c in cfg["cameras"]],
                 "storage_path":cfg["storage_path"],"retention_days":cfg["retention_days"],
-                "alerts":cfg["alerts"],"version":VERSION,"demo":DEMO})
-        if path == "/api/recordings": return self.send_json(list_recordings(cfg))
+                "alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2}),"brands":[p["brand"] for p in PROFILES],"version":VERSION,"demo":DEMO})
+        if path == "/api/recordings":
+            recs=list_recordings(cfg)
+            return self.send_json({"recordings":recs,"markers":timeline_markers(recs)})
+        if path == "/api/thumb":
+            name=parse_qs(urlparse(self.path).query).get("name",["Camera"])[0][:40]
+            body=demo_svg(name,320,180)
+            self.send_response(200); self.send_header("Content-Type","image/svg+xml")
+            self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body); return
         m = re.match(r"/api/cameras/([\w-]+)/(snapshot|live)$", path)
         if m:
             cam = next((c for c in cfg["cameras"] if c["id"]==m.group(1)), None)
@@ -780,6 +888,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/test":
             return self.send_json(test_stream(data.get("url",""),data.get("username",""),data.get("password","")))
         if path == "/api/cameras": return self.send_json(camera_action(data))
+        if path == "/api/layout": return self.send_json(save_layout(data.get("order",[]),data.get("cols",2)))
+        if path == "/api/ptz": return self.send_json(ptz_action(data.get("id",""),data.get("direction","")))
+        if path == "/api/alerts": return self.send_json(alerts_list())
         if path == "/api/record":
             cfg = load_config()
             cam = next((c for c in cfg["cameras"] if c["id"]==data.get("id")),None)

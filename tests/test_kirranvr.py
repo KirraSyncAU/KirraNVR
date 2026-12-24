@@ -75,3 +75,22 @@ class CameraTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class UxTests(unittest.TestCase):
+    def setUp(self):
+        app.DEMO=True; app._DEMO_CFG={"cameras":[],"storage_path":"/tmp/nvr","retention_days":14,"alerts":{},"oidc":{}}
+    def test_layout_and_ptz(self):
+        app.camera_action({"action":"add","name":"A","main_rtsp":"rtsp://h/1"})
+        app.camera_action({"action":"add","name":"B","main_rtsp":"rtsp://h/2"})
+        ids=[c["id"] for c in app.load_config()["cameras"]]
+        r=app.save_layout(list(reversed(ids)),3)
+        self.assertTrue(r["ok"]); self.assertEqual(r["layout"]["cols"],3)
+        self.assertEqual([c["name"] for c in app.load_config()["cameras"]],["B","A"])
+        self.assertTrue(app.ptz_action(ids[0],"up")["placeholder"])
+        self.assertFalse(app.ptz_action(ids[0],"spin")["ok"])
+    def test_alerts_timeline_page(self):
+        self.assertTrue(app.alerts_list())
+        m=app.timeline_markers([{"camera":"Door","file":"2026-12-24_18-30-00.mp4"}])
+        self.assertEqual(m[0]["hour"],18.5)
+        for token in ("wizSteps","brandSearch","timeline","alertsList","ptzHtml","draggable"):
+            self.assertIn(token, app.PAGE)

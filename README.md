@@ -10,6 +10,7 @@ KirraNVR finds your cameras for you and suggests exactly how to add them.
 
 ![KirraNVR live view](docs/screenshot-live.svg)
 ![KirraNVR discover wizard](docs/screenshot-discover.svg)
+![KirraNVR playback timeline](docs/screenshot-playback.svg)
 
 ## Features (phase 1)
 
@@ -20,7 +21,9 @@ KirraNVR finds your cameras for you and suggests exactly how to add them.
   with main/sub stream URLs, confidence score and setup notes.
 - **➕ One-click add** — pick a suggestion, enter camera username/password,
   Test stream, done. No YAML, no RTSP path hunting.
-- **📺 Live view grid** — snapshots + live MJPEG proxy in any browser.
+- **📺 Live view wall** — drag tiles to arrange, 1×1–4×4 layouts (saved), snapshots + live MJPEG, PTZ controls ready (ONVIF PTZ phase 2).
+- **🧭 Wizard UX** — Live / Add camera / Playback / Alerts / Settings tabs; 4-step add wizard with brand search and camera preview thumbnails.
+- **🎞️ Playback timeline + 🔔 Alerts panel** — recording bars by hour, time slider, motion/person/offline alert list.
 - **🔴 Recording** — to your pool/share, always or on a tap-the-hours
   schedule, 10-minute MP4 segments, automatic retention cleanup.
 - **⚙️ Graphical configuration** — storage, retention slider, per-camera
@@ -28,7 +31,7 @@ KirraNVR finds your cameras for you and suggests exactly how to add them.
 - **🔐 KirraNAS login** — "Continue with KirraNAS" SSO / gatekeeper when
   integrated; PAM host login standalone.
 - **🧠 AI roadmap** — local motion/person/vehicle detection (phase 2),
-  PTZ, zones, timeline, camera-VLAN wizard (phase 3). See
+  zones, camera-VLAN wizard (phase 3). See
   [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Install
