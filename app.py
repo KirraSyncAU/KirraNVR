@@ -28,6 +28,7 @@ DEMO = False
 VERSION = "0.2.0"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
+PREVIEWS = {}           # token -> {cam, exp} ephemeral add-camera test preview (creds server-side only)
 LOCK = threading.Lock()
 
 # ---------------------------------------------------------------- profiles
@@ -422,10 +423,23 @@ def camera_action(data):
         save_config(cfg); return {"ok":True,"message":"Settings saved"}
     return {"ok":False,"error":"Unknown action"}
 
-def test_stream(url, username="", password=""):
+def make_preview(url, username="", password="", sub_rtsp="", snapshot_url="", name="Camera"):
+    now=time.time()
+    for k in [k for k,v in PREVIEWS.items() if v["exp"]<now]: PREVIEWS.pop(k,None)
+    token=secrets.token_urlsafe(24)
+    PREVIEWS[token]={"exp":now+300,"cam":{"name":name or "Camera","main_rtsp":url,
+      "sub_rtsp":sub_rtsp or "","snapshot_url":snapshot_url or "",
+      "username":username or "","password":password or ""}}
+    return f"/api/preview/{token}/live"
+def preview_cam(token):
+    rec=PREVIEWS.get(token)
+    if not rec or rec["exp"]<time.time():
+        PREVIEWS.pop(token,None); return None
+    return rec["cam"]
+def test_stream(url, username="", password="", sub_rtsp="", snapshot_url="", name="Camera"):
     """Probe an RTSP URL: OPTIONS + ffmpeg frame grab if available."""
     if DEMO:
-        return {"ok":True,"message":"DEMO: stream looks good (simulated)","codec":"h264","resolution":"1920x1080"}
+        return {"ok":True,"message":"DEMO: stream looks good (simulated)","codec":"h264","resolution":"1920x1080","preview_url":make_preview(url,username,password,sub_rtsp,snapshot_url,name)}
     full = url
     if username and "@" not in url.split("://",1)[1].split("/",1)[0]:
         full = rtsp_url(url.replace("{host}",""), "", username, password) if False else \
@@ -440,8 +454,9 @@ def test_stream(url, username="", password=""):
             streams = info.get("streams",[])
             if streams:
                 s = streams[0]
-                return {"ok":True,"message":"✅ Stream works","codec":s.get("codec_name"),
-                        "resolution":f"{s.get('width')}x{s.get('height')}"}
+                return {"ok":True,"message":"✅ Stream works — live preview below","codec":s.get("codec_name"),
+                        "resolution":f"{s.get('width')}x{s.get('height')}",
+                        "preview_url":make_preview(url,username,password,sub_rtsp,snapshot_url,name)}
             return {"ok":False,"error":"No video stream found. Check credentials/path. "+
                     (r.stderr.strip()[-200:] if r.stderr else "")}
         except Exception as ex:
@@ -449,7 +464,9 @@ def test_stream(url, username="", password=""):
     m = re.match(r"rtsp://([^:/@]+)(?::(\d+))?", url)
     if m:
         ok, line = _rtsp_options(m.group(1), int(m.group(2) or 554))
-        return {"ok":ok,"message":line or "RTSP port answered" if ok else "No RTSP answer"}
+        out={"ok":ok,"message":(line or "RTSP port answered")+" — live preview below" if ok else "No RTSP answer"}
+        if ok: out["preview_url"]=make_preview(url,username,password,sub_rtsp,snapshot_url,name)
+        return out
     return {"ok":False,"error":"Invalid RTSP URL"}
 
 
@@ -748,9 +765,14 @@ function renderFound(){const q=($('#brandSearch').value||'').toLowerCase();
     <div class=muted>${esc(s.main_rtsp)}${s.note?' · '+esc(s.note):''}</div>`).join('')}
    <div id=msg-${di} class=muted></div></div></div></div>`;}).join('')
   ||'<p class=muted>No cameras match. Clear brand search, check same network, or use manual add.</p>';}
+function showPreview(el,r){el.innerHTML='';const d=document.createElement('div');d.textContent=r.message||r.error||'';el.appendChild(d);
+ if(r.ok&&r.preview_url){const img=document.createElement('img');img.src=r.preview_url;img.alt='Live camera preview';
+  img.style.cssText='width:100%;max-width:640px;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:#000;margin-top:8px';
+  img.onerror=()=>{d.textContent+=' (preview could not load — check camera account/password)';};el.appendChild(img);}}
 async function testSugg(di,si){wizStep(3);const s=foundDevs[di].suggestions[si];
- const r=await api('/api/test',{url:s.main_rtsp,username:$('#un-'+di+'-'+si).value,password:$('#pw-'+di+'-'+si).value});
- $('#msg-'+di).textContent=r.message||r.error||'';}
+ $('#msg-'+di).textContent='Testing stream…';
+ const r=await api('/api/test',{url:s.main_rtsp,sub_rtsp:s.sub_rtsp,snapshot_url:s.snapshot_url,name:s.name_suggestion,username:$('#un-'+di+'-'+si).value,password:$('#pw-'+di+'-'+si).value});
+ showPreview($('#msg-'+di),r);}
 async function addSugg(di,si){const s=foundDevs[di].suggestions[si];
  const r=await api('/api/cameras',{action:'add',name:$('#nm-'+di+'-'+si).value,brand:s.brand,ip:s.ip,
   main_rtsp:s.main_rtsp,sub_rtsp:s.sub_rtsp,snapshot_url:s.snapshot_url,
@@ -759,8 +781,9 @@ async function addSugg(di,si){const s=foundDevs[di].suggestions[si];
 async function manualAdd(){const r=await api('/api/cameras',{action:'add',name:$('#mName').value,
  main_rtsp:$('#mUrl').value,username:$('#mUser').value,password:$('#mPass').value});
  $('#manualMsg').textContent=r.message||r.error||'';if(r.ok){wizStep(4);load();}}
-async function testManual(){const r=await api('/api/test',{url:$('#mUrl').value,username:$('#mUser').value,password:$('#mPass').value});
- $('#manualMsg').textContent=r.message||r.error||'';}
+async function testManual(){$('#manualMsg').textContent='Testing stream…';
+ const r=await api('/api/test',{url:$('#mUrl').value,name:$('#mName').value||'Camera',username:$('#mUser').value,password:$('#mPass').value});
+ showPreview($('#manualMsg'),r);}
 async function delCam(id){if(confirm('Remove this camera? Recordings are kept.')){
  await api('/api/cameras',{action:'delete',id});load();}}
 async function rec(id,a){const r=await api('/api/record',{id,action:a});alert(r.message||r.error);load();}
@@ -924,6 +947,17 @@ class Handler(BaseHTTPRequestHandler):
             body=demo_svg(name,320,180)
             self.send_response(200); self.send_header("Content-Type","image/svg+xml")
             self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body); return
+        pm = re.match(r"/api/preview/([\w-]+)/(snapshot|live)$", path)
+        if pm:
+            cam = preview_cam(pm.group(1))
+            if not cam: return self.send_json({"error":"preview expired — press Test again"},404)
+            if pm.group(2) == "snapshot":
+                body, ctype = snapshot(cam)
+                self.send_response(200); self.send_header("Content-Type",ctype)
+                self.send_header("Cache-Control","no-store")
+                self.send_header("Content-Length",str(len(body))); self.end_headers()
+                self.wfile.write(body); return
+            return self.live_mjpeg(cam)
         m = re.match(r"/api/cameras/([\w-]+)/(snapshot|live)$", path)
         if m:
             cam = next((c for c in cfg["cameras"] if c["id"]==m.group(1)), None)
@@ -983,7 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/discover":
             return self.send_json(discover(data.get("cidr") or None))
         if path == "/api/test":
-            return self.send_json(test_stream(data.get("url",""),data.get("username",""),data.get("password","")))
+            return self.send_json(test_stream(data.get("url",""),data.get("username",""),data.get("password",""),data.get("sub_rtsp",""),data.get("snapshot_url",""),data.get("name","Camera")))
         if path == "/api/cameras": return self.send_json(camera_action(data))
         if path == "/api/layout": return self.send_json(save_layout(data.get("order",[]),data.get("cols",2)))
         if path == "/api/ptz": return self.send_json(ptz_action(data.get("id",""),data.get("direction","")))

@@ -128,3 +128,14 @@ class TestMultiSubnetEye(unittest.TestCase):
     def test_nonstandard_rtsp_port_suggestion(self):
         s=app.suggest({"ip":"192.168.22.50","ports":[10554],"rtsp_port":10554})
         self.assertTrue(any(":10554/" in x["main_rtsp"] for x in s))
+
+class TestPreviewOnTest(unittest.TestCase):
+    def test_demo_test_returns_live_preview(self):
+        app.DEMO=True
+        r=app.test_stream("rtsp://192.168.22.240:554/stream1","u","secretpw",sub_rtsp="rtsp://192.168.22.240:554/stream2")
+        self.assertTrue(r["ok"]); self.assertIn("/api/preview/",r["preview_url"])
+        token=r["preview_url"].split("/")[3]
+        cam=app.preview_cam(token); self.assertEqual(cam["username"],"u")
+        self.assertNotIn("secretpw",r["preview_url"])
+        body,ctype=app.snapshot(cam); self.assertTrue(body)
+        self.assertIn("showPreview",app.PAGE)
