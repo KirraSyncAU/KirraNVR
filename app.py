@@ -25,9 +25,11 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
+REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
+REC_BACKOFF = {}        # cam_id -> {next_try,delay} failed-recorder retry gate
 PREVIEWS = {}           # token -> {cam, exp} ephemeral add-camera test preview (creds server-side only)
 LOCK = threading.Lock()
 
@@ -364,7 +366,16 @@ def public_camera(cam):
     c = dict(cam); c.pop("password", None)
     c["main_rtsp_masked"] = mask_url(cam.get("main_rtsp",""))
     c["recording"] = cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None
+    c["record_health"] = record_health(cam)
     return c
+
+def record_health(cam):
+    h = dict(REC_HEALTH.get(cam["id"], {}))
+    running = cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None
+    if running: h.setdefault("state","recording")
+    elif h.get("state")=="recording": h["state"]="error"
+    h.setdefault("state","idle"); h.setdefault("last_error",""); h.setdefault("restarts",0)
+    return h
 
 def validate_camera(data):
     name = (data.get("name") or "").strip()
@@ -497,7 +508,8 @@ def timeline_markers(recordings):
     out=[]
     for r in recordings:
         m=re.search(r"_(\d{2})-(\d{2})", r.get("file",""))
-        if m: out.append({"camera":r["camera"],"hour":int(m.group(1))+int(m.group(2))/60,"file":r["file"]})
+        if m: out.append({"camera":r["camera"],"camera_id":r.get("camera_id",""),
+            "hour":int(m.group(1))+int(m.group(2))/60,"file":r["file"],"url":r.get("url","")})
     return out
 
 # ---------------------------------------------------------------- recording
@@ -512,31 +524,113 @@ def recording_dir(cfg, cam):
     safe = re.sub(r"[^A-Za-z0-9_-]+","-",cam["name"]).strip("-") or cam["id"]
     return Path(cfg.get("storage_path","/srv/kirranvr")) / safe
 
-def start_recording(cam, cfg=None):
+def _redact(text):
+    return re.sub(r"rtsp://[^@\s]*@", "rtsp://***@", text or "")
+
+def probe_codecs(url):
+    """(video_codec, audio_codec, error) via ffprobe — decides MP4-safe audio handling.
+    Tapo/Dahua audio is often pcm_alaw, which MP4 cannot copy (ffmpeg exits
+    instantly, leaving 0-byte segments); such audio is transcoded to AAC."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe: return None, None, ""
+    try:
+        r = subprocess.run([ffprobe,"-v","error","-rtsp_transport","tcp","-timeout","8000000",
+            "-show_entries","stream=codec_type,codec_name","-of","json",url],
+            capture_output=True,text=True,timeout=15)
+        streams = json.loads(r.stdout or "{}").get("streams",[])
+        v = next((x["codec_name"] for x in streams if x.get("codec_type")=="video"), None)
+        a = next((x["codec_name"] for x in streams if x.get("codec_type")=="audio"), None)
+        if v: return v, a, ""
+        err = _redact(r.stderr or "")
+        if "401" in err: return None, None, "Camera rejected the username/password (401) — use the camera-account credentials."
+        return None, None, "No video stream answered. " + err.strip()[-200:]
+    except Exception as ex:
+        return None, None, f"Stream probe failed: {ex}"
+
+def record_cmd(ffmpeg, url, out, audio_codec):
+    if audio_codec in ("aac","mp3"): audio = ["-map","0:a:0?","-c:a","copy"]
+    elif audio_codec: audio = ["-map","0:a:0?","-c:a","aac","-b:a","64k"]
+    else: audio = ["-an"]
+    return [ffmpeg,"-hide_banner","-loglevel","warning","-rtsp_transport","tcp",
+        "-timeout","10000000","-i",url,"-map","0:v:0"] + audio + [
+        "-c:v","copy","-f","segment","-segment_time","600","-segment_format","mp4",
+        "-segment_format_options","movflags=+frag_keyframe+empty_moov+default_base_moof",
+        "-reset_timestamps","1","-strftime","1",str(out/"%Y-%m-%d_%H-%M-%S.mp4")]
+
+def _rec_fail(cam, error):
+    now = time.time()
+    b = REC_BACKOFF.get(cam["id"], {"delay":60})
+    delay = min(900, b.get("delay",60)*2) if cam["id"] in REC_BACKOFF else 60
+    REC_BACKOFF[cam["id"]] = {"next_try":now+delay, "delay":delay}
+    h = REC_HEALTH.setdefault(cam["id"], {"restarts":0})
+    h.update(state="error", last_error=error, since=now, retry_in_s=delay)
+    h["restarts"] = h.get("restarts",0)+1
+    return {"ok":False,"error":error}
+
+def start_recording(cam, cfg=None, force=False):
     cfg = cfg or load_config()
     if DEMO: return {"ok":True,"message":f"DEMO: recording {cam['name']} (simulated)"}
     if cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None:
         return {"ok":True,"message":"Already recording"}
+    if not force and REC_BACKOFF.get(cam["id"],{}).get("next_try",0) > time.time():
+        return {"ok":False,"error":REC_HEALTH.get(cam["id"],{}).get("last_error","Recorder backing off after failure")}
     ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg: return {"ok":False,"error":"ffmpeg not installed — run the KirraNVR installer"}
+    if not ffmpeg: return _rec_fail(cam,"ffmpeg not installed — run the KirraNVR installer")
     out = recording_dir(cfg,cam); out.mkdir(parents=True,exist_ok=True)
-    url = cam["main_rtsp"]
-    if cam.get("username") and "@" not in url.split("://",1)[1].split("/",1)[0]:
-        url = url.replace("rtsp://",f"rtsp://{quote(cam['username'],safe='')}:{quote(cam.get('password',''),safe='')}@",1)
-    cmd = [ffmpeg,"-hide_banner","-loglevel","warning","-rtsp_transport","tcp",
-           "-i",url,"-c","copy","-f","segment","-segment_time","600",
-           "-strftime","1",str(out/"%Y-%m-%d_%H-%M-%S.mp4")]
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    cleanup_empty_recordings(cfg)
+    url = _cam_rtsp(cam, cam["main_rtsp"])
+    vcodec, acodec, err = probe_codecs(url)
+    if err: return _rec_fail(cam, err)
+    log_path = out/".ffmpeg.log"
+    try:
+        if log_path.exists() and log_path.stat().st_size > 1048576: log_path.unlink()
+    except OSError: pass
+    logf = open(log_path,"ab")
+    proc = subprocess.Popen(record_cmd(ffmpeg,url,out,acodec),
+                            stdout=subprocess.DEVNULL, stderr=logf)
     RECORDERS[cam["id"]] = proc
-    return {"ok":True,"message":f"🔴 Recording {cam['name']} to {out}"}
+    REC_BACKOFF.pop(cam["id"],None)
+    REC_HEALTH[cam["id"]] = {"state":"recording","since":time.time(),"last_error":"",
+        "restarts":REC_HEALTH.get(cam["id"],{}).get("restarts",0),
+        "codec":f"{vcodec or 'video'}" + (f" + {acodec}->aac" if acodec and acodec not in ("aac","mp3") else f" + {acodec}" if acodec else "")}
+    def watch():
+        rc = proc.wait()
+        if RECORDERS.get(cam["id"]) is proc: RECORDERS.pop(cam["id"],None)
+        try: logf.close()
+        except Exception: pass
+        if rc not in (0,-15):
+            tail = ""
+            try: tail = _redact(log_path.read_text(errors="replace"))[-300:].strip()
+            except OSError: pass
+            _rec_fail(cam, f"Recorder stopped (ffmpeg exit {rc}). {tail}")
+            cleanup_empty_recordings(cfg)
+    threading.Thread(target=watch,daemon=True).start()
+    return {"ok":True,"message":f"Recording {cam['name']} to {out}"}
 
 def stop_recording(cam_id):
     proc = RECORDERS.pop(cam_id, None)
+    REC_BACKOFF.pop(cam_id,None)
+    if cam_id in REC_HEALTH: REC_HEALTH[cam_id].update(state="idle",last_error="")
     if proc and proc.poll() is None:
         proc.terminate()
         try: proc.wait(timeout=5)
         except subprocess.TimeoutExpired: proc.kill()
     return {"ok":True,"message":"Recording stopped"}
+
+def cleanup_empty_recordings(cfg=None, min_age_s=120):
+    """Delete 0-byte / header-only segments left by failed recorders."""
+    cfg = cfg or load_config(); removed = 0; now = time.time()
+    if DEMO: return 0
+    for cam in cfg["cameras"]:
+        folder = recording_dir(cfg,cam)
+        if not folder.exists(): continue
+        for f in folder.glob("*.mp4"):
+            try:
+                st = f.stat()
+                if st.st_size < 1024 and now - st.st_mtime > min_age_s:
+                    f.unlink(); removed += 1
+            except OSError: pass
+    return removed
 
 def apply_retention(cfg=None, now=None):
     cfg = cfg or load_config(); now = now or time.time()
@@ -550,19 +644,59 @@ def apply_retention(cfg=None, now=None):
                 f.unlink(); removed += 1
     return removed
 
-def list_recordings(cfg=None):
+def list_recordings(cfg=None, camera_id="", date=""):
     cfg = cfg or load_config(); out = []
     if DEMO:
-        return [{"camera":"Front Door","file":"2026-12-24_18-00-00.mp4","size_mb":182.4},
-                {"camera":"Front Door","file":"2026-12-24_18-10-00.mp4","size_mb":176.1}]
+        today = time.strftime("%Y-%m-%d")
+        return [{"camera":"Front Door","camera_id":"demo","file":f"{today}_18-00-00.mp4",
+                 "date":today,"time":"18:00:00","size_mb":182.4,"size_bytes":191260262,
+                 "url":f"/api/recordings/demo/{today}_18-00-00.mp4"},
+                {"camera":"Front Door","camera_id":"demo","file":f"{today}_18-10-00.mp4",
+                 "date":today,"time":"18:10:00","size_mb":176.1,"size_bytes":184549376,
+                 "url":f"/api/recordings/demo/{today}_18-10-00.mp4"}]
+    cleanup_empty_recordings(cfg)
     for cam in cfg["cameras"]:
+        if camera_id and cam["id"] != camera_id: continue
         folder = recording_dir(cfg,cam)
-        if folder.exists():
-            for f in sorted(folder.glob("*.mp4"), reverse=True)[:50]:
-                out.append({"camera":cam["name"],"file":f.name,
-                            "size_mb":round(f.stat().st_size/1048576,1),
-                            "path":str(f)})
-    return out
+        if not folder.exists(): continue
+        for f in sorted(folder.glob("*.mp4"), reverse=True):
+            m = re.match(r"(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})\.mp4$", f.name)
+            if date and m and m.group(1) != date: continue
+            try: size = f.stat().st_size
+            except OSError: continue
+            if size < 1024: continue
+            out.append({"camera":cam["name"],"camera_id":cam["id"],"file":f.name,
+                        "date":m.group(1) if m else "","time":f"{m.group(2)}:{m.group(3)}:{m.group(4)}" if m else "",
+                        "size_mb":round(size/1048576,1),"size_bytes":size,
+                        "url":f"/api/recordings/{cam['id']}/{f.name}"})
+    out.sort(key=lambda r:(r["date"],r["time"]), reverse=True)
+    return out[:500]
+
+def recording_file(cfg, camera_id, filename):
+    """Resolve a recording for playback; None if unsafe/missing/empty."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+\.mp4", filename or "") or ".." in filename:
+        return None
+    for cam in cfg["cameras"]:
+        if cam["id"] == camera_id:
+            f = recording_dir(cfg,cam)/filename
+            if f.is_file() and f.stat().st_size >= 1024: return f
+            return None
+    return None
+
+_demo_mp4 = None
+def demo_recording_bytes():
+    global _demo_mp4
+    if _demo_mp4: return _demo_mp4
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg:
+        try:
+            r = subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-f","lavfi",
+                "-i","testsrc2=size=640x360:rate=15","-t","10","-c:v","libx264","-pix_fmt","yuv420p",
+                "-movflags","+frag_keyframe+empty_moov","-f","mp4","-"],
+                capture_output=True,timeout=30)
+            if r.returncode==0 and len(r.stdout)>1024: _demo_mp4=r.stdout; return _demo_mp4
+        except Exception: pass
+    return None
 
 def demo_svg(name, w=640, h=360):
     t = time.strftime("%H:%M:%S")
@@ -641,7 +775,11 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .step.on{background:#e8b64c;color:#17102b;font-weight:700}.step.done{background:#2e7d4f;color:#fff}
 .ptz{display:grid;grid-template-columns:repeat(3,42px);gap:4px}.ptz button{padding:7px 0}
 .timeline{position:relative;height:54px;background:#120b26;border-radius:10px;margin:10px 0;overflow:hidden}
-.timeline .bar{position:absolute;top:22px;height:12px;background:#e8b64c;border-radius:6px;min-width:8px}
+.timeline .bar{position:absolute;top:22px;height:12px;background:#e8b64c;border-radius:6px;min-width:8px;cursor:pointer}
+.timeline .bar:hover{background:#ffd97a}.timeline .bar.playing{background:#7ee787;outline:2px solid #fff}
+#player{width:100%;max-height:62vh;background:#000;border-radius:12px}
+.recbtn{display:block;width:100%;text-align:left;margin:4px 0;background:#33265e;color:#fff;font-weight:400}
+.recbtn.playing{background:#2e7d4f}.health-err{color:#ff9a9a;font-size:13px}
 .timeline .now{position:absolute;top:0;bottom:0;width:2px;background:#ff5a5a}
 .timeline span{position:absolute;top:3px;font-size:10px;color:#cbbcff}
 .alert{display:flex;gap:10px;padding:10px;border-bottom:1px solid #33265e}
@@ -678,12 +816,22 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <div id=manualMsg class=muted></div></details></div></section>
 
 <section class=tabpane id=pane-playback>
-<div class=card><h2 style=margin-top:0>🎞️ Playback timeline</h2>
-<p class=muted>Gold bars = recordings today. Drag the time slider; recordings list below.</p>
+<div class=card><h2 style=margin-top:0>🎞️ Playback</h2>
+<div class=row><label>Camera</label><select id=pbCam onchange=loadPlayback()><option value="">All cameras</option></select>
+<label>Date</label><input id=pbDate type=date onchange=loadPlayback()>
+<button class=ghost onclick=loadPlayback()>↻ Refresh</button>
+<span id=pbMsg class=muted></span></div>
+<video id=player controls preload=metadata playsinline></video>
+<div class=row style="margin-top:8px"><button class=ghost onclick=pbStep(-1)>⏮ Previous</button>
+<button onclick=pbToggle()>▶ / ⏸</button><button class=ghost onclick=pbStep(1)>Next ⏭</button>
+<label>Speed</label><select id=pbSpeed onchange="player.playbackRate=+this.value">
+<option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
+<a id=pbDl href=# download><button class=ghost>⬇ Download</button></a>
+<b id=nowPlaying>Pick a recording below, or click a gold bar on the timeline.</b></div>
+<p class=muted>Gold bars = recordings on the chosen date. Click a bar (or drag the time slider) to play from that time.</p>
 <div class=timeline id=timeline></div>
-<div class=row><span>00:00</span><input id=tlRange type=range min=0 max=24 step=0.25 value=18 style=flex:1
- oninput="tlLabel.textContent=fmtHour(this.value)"><b id=tlLabel>18:00</b>
-<button class=ghost onclick=load()>↻ Refresh</button></div>
+<div class=row><span>00:00</span><input id=tlRange type=range min=0 max=24 step=0.05 value=18 style=flex:1
+ oninput="tlLabel.textContent=fmtHour(this.value)" onchange=pbSeekHour(this.value)><b id=tlLabel>18:00</b></div>
 <div id=recordings class=muted>Loading…</div></div></section>
 
 <section class=tabpane id=pane-alerts>
@@ -731,7 +879,8 @@ async function load(){const s=await api('/api/state');cams=s.cameras;$('#who').t
  const cols=(s.layout&&s.layout.cols)||2;$('#cols').value=cols;
  $('#live').className='grid c'+cols;
  $('#live').innerHTML=cams.length?cams.map(c=>`<div class="card cam" draggable=true data-id="${c.id}">
-  <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'}</span></div>
+  <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span></div>
+  ${c.record_health&&c.record_health.state=='error'?`<div class=health-err>⚠️ Recording problem: ${esc(c.record_health.last_error)}${c.record_health.retry_in_s?' (retrying automatically)':''}</div>`:''}
   <img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt="">
   <div class=row style="align-items:flex-start"><div class=row>
   <button class=ghost onclick="refreshSnap(this,'${c.id}')">↻ Snapshot</button>
@@ -758,11 +907,46 @@ async function load(){const s=await api('/api/state');cams=s.cameras;$('#who').t
   `<div class=alert><span>${a.kind=='person'?'🚶':a.kind=='offline'?'⚠️':'👁️'}</span>
    <b>${esc(a.time)}</b><span><b>${esc(a.camera)}</b> — ${esc(a.message)}</span></div>`).join('')
   :'No alerts yet.';
- const rr=await api('/api/recordings');const recs=rr.recordings||rr,markers=rr.markers||[];
+ const sel=$('#pbCam'),cur=sel.value;
+ sel.innerHTML='<option value="">All cameras</option>'+cams.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('');
+ sel.value=[...sel.options].some(o=>o.value==cur)?cur:'';
+ if(!$('#pbDate').value)$('#pbDate').value=new Date().toISOString().slice(0,10);
+ loadPlayback();}
+let pbRecs=[],pbIdx=-1;
+async function loadPlayback(){const cam=$('#pbCam').value,date=$('#pbDate').value;
+ $('#pbMsg').textContent='Loading recordings…';
+ const rr=await api(`/api/recordings?camera=${encodeURIComponent(cam)}&date=${encodeURIComponent(date)}`);
+ pbRecs=(rr.recordings||[]).slice().reverse();  // chronological for prev/next
+ const markers=rr.markers||[];
  $('#timeline').innerHTML=[0,6,12,18,24].map(h=>`<span style="left:${h/24*100}%">${fmtHour(h)}</span>`).join('')
-  +markers.map(m=>`<div class=bar title="${esc(m.camera)} ${esc(m.file)}" style="left:${m.hour/24*100}%;width:3%"></div>`).join('')
-  +`<div class=now style="left:${(new Date().getHours()+new Date().getMinutes()/60)/24*100}%"></div>`;
- $('#recordings').innerHTML=recs.length?recs.map(r=>`🎞️ ${esc(r.camera)} — ${esc(r.file)} (${r.size_mb} MB)`).join('<br>'):'No recordings yet.';}
+  +markers.map(m=>{const i=pbRecs.findIndex(r=>r.file==m.file&&r.camera_id==m.camera_id);
+   return `<div class="bar${i==pbIdx?' playing':''}" title="${esc(m.camera)} ${esc(m.file)} — click to play" onclick=pbPlay(${i}) style="left:${m.hour/24*100}%;width:0.7%"></div>`}).join('')
+  +(date==new Date().toISOString().slice(0,10)?`<div class=now style="left:${(new Date().getHours()+new Date().getMinutes()/60)/24*100}%"></div>`:'');
+ $('#recordings').innerHTML=pbRecs.length?pbRecs.map((r,i)=>
+  `<button class="recbtn${i==pbIdx?' playing':''}" onclick=pbPlay(${i})>${i==pbIdx?'▶':'🎞️'} ${esc(r.camera)} — ${esc(r.date)} ${esc(r.time)} (${r.size_mb} MB)</button>`).join('')
+  :'No recordings for this camera/date yet. Recordings appear here once the camera has recorded (10-minute segments).';
+ $('#pbMsg').textContent=pbRecs.length?pbRecs.length+' recording(s)':'';}
+function pbPlay(i,offset){if(i<0||i>=pbRecs.length)return;pbIdx=i;const r=pbRecs[i],v=$('#player');
+ v.src=r.url;v.playbackRate=+$('#pbSpeed').value;
+ $('#nowPlaying').textContent='▶ '+r.camera+' — '+r.date+' '+r.time+' ('+r.size_mb+' MB)';
+ $('#pbDl').href=r.url+'?download=1';
+ const h=+r.time.slice(0,2)+ +r.time.slice(3,5)/60;$('#tlRange').value=h;$('#tlLabel').textContent=fmtHour(h);
+ v.onloadedmetadata=()=>{if(offset&&offset<v.duration)v.currentTime=offset;v.play().catch(()=>{});};
+ v.onerror=()=>{$('#nowPlaying').textContent='⚠️ Could not play '+r.file+' — file may still be recording; try Refresh.';};
+ loadPlaybackMarks();}
+function loadPlaybackMarks(){document.querySelectorAll('#recordings .recbtn').forEach((e,i)=>{
+ e.classList.toggle('playing',i==pbIdx);});}
+function pbStep(d){pbPlay(pbIdx+d);}
+function pbToggle(){const v=$('#player');if(!v.src&&pbRecs.length){pbPlay(pbRecs.length-1);return;}
+ v.paused?v.play():v.pause();}
+function pbSeekHour(v){const hour=+v;let best=-1;
+ pbRecs.forEach((r,i)=>{const h=+r.time.slice(0,2)+ +r.time.slice(3,5)/60+ +r.time.slice(6,8)/3600;
+  if(h<=hour)best=i;});
+ if(best<0){$('#nowPlaying').textContent='No recording at or before '+fmtHour(hour)+' — pick a gold bar.';return;}
+ const r=pbRecs[best],start=+r.time.slice(0,2)*3600+ +r.time.slice(3,5)*60+ +r.time.slice(6,8);
+ pbPlay(best,Math.max(0,hour*3600-start));}
+document.addEventListener('DOMContentLoaded',()=>{const v=$('#player');
+ if(v)v.onended=()=>pbStep(1);});
 function refreshSnap(btn,id){btn.closest('.cam').querySelector('img').src=`/api/cameras/${id}/snapshot?t=${Date.now()}`}
 async function discover(){wizStep(1);$('#discMsg').textContent='Searching ONVIF + mDNS + network…';
  const r=await api('/api/discover',{cidr:$('#cidr').value});foundDevs=r.devices||[];
@@ -966,8 +1150,13 @@ class Handler(BaseHTTPRequestHandler):
                 "storage_path":cfg["storage_path"],"retention_days":cfg["retention_days"],
                 "alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2}),"brands":[p["brand"] for p in PROFILES],"version":VERSION,"demo":DEMO})
         if path == "/api/recordings":
-            recs=list_recordings(cfg)
-            return self.send_json({"recordings":recs,"markers":timeline_markers(recs)})
+            q=parse_qs(urlparse(self.path).query)
+            recs=list_recordings(cfg,q.get("camera",[""])[0],q.get("date",[""])[0])
+            return self.send_json({"recordings":recs,"markers":timeline_markers(recs),
+                "cameras":[{"id":c["id"],"name":c["name"]} for c in cfg["cameras"]]})
+        rm = re.match(r"/api/recordings/([\w-]+)/([A-Za-z0-9_.-]+\.mp4)$", path)
+        if rm:
+            return self.serve_recording(cfg, rm.group(1), rm.group(2))
         if path == "/api/thumb":
             name=parse_qs(urlparse(self.path).query).get("name",["Camera"])[0][:40]
             body=demo_svg(name,320,180)
@@ -997,6 +1186,43 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(body); return
             return self.live_mjpeg(cam)
         return self.send_json({"error":"not found"},404)
+    def serve_recording(self, cfg, camera_id, filename):
+        if DEMO and camera_id=="demo":
+            body = demo_recording_bytes()
+            if not body: return self.send_json({"error":"demo clip unavailable (ffmpeg missing)"},404)
+            return self._send_range(body, len(body), filename)
+        f = recording_file(cfg, camera_id, filename)
+        if not f: return self.send_json({"error":"recording not found"},404)
+        with open(f,"rb") as fh: return self._send_range(fh, f.stat().st_size, filename)
+    def _send_range(self, src, size, filename):
+        rng = self.headers.get("Range","")
+        m = re.match(r"bytes=(\d*)-(\d*)$", rng or "")
+        start, end, code = 0, size-1, 200
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1): start = int(m.group(1))
+            if m.group(2): end = min(int(m.group(2)), size-1)
+            if start > end or start >= size:
+                self.send_response(416); self.send_header("Content-Range",f"bytes */{size}")
+                self.send_header("Content-Length","0"); self.end_headers(); return
+            code = 206
+        length = end-start+1
+        self.send_response(code)
+        self.send_header("Content-Type","video/mp4")
+        self.send_header("Accept-Ranges","bytes")
+        self.send_header("Content-Length",str(length))
+        if code==206: self.send_header("Content-Range",f"bytes {start}-{end}/{size}")
+        if "download" in (urlparse(self.path).query or ""):
+            self.send_header("Content-Disposition",f'attachment; filename="{filename}"')
+        self.end_headers()
+        try:
+            if isinstance(src,(bytes,bytearray)):
+                self.wfile.write(src[start:end+1]); return
+            src.seek(start); left=length
+            while left>0:
+                chunk=src.read(min(262144,left))
+                if not chunk: break
+                self.wfile.write(chunk); left-=len(chunk)
+        except (BrokenPipeError,ConnectionResetError): pass
     def live_mjpeg(self, cam):
         if not DEMO:
             body,_=snapshot(cam,strict=True)
@@ -1056,7 +1282,7 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config()
             cam = next((c for c in cfg["cameras"] if c["id"]==data.get("id")),None)
             if not cam: return self.send_json({"ok":False,"error":"camera not found"})
-            if data.get("action")=="start": return self.send_json(start_recording(cam,cfg))
+            if data.get("action")=="start": return self.send_json(start_recording(cam,cfg,force=True))
             return self.send_json(stop_recording(cam["id"]))
         return self.send_json({"error":"not found"},404)
 
@@ -1070,7 +1296,7 @@ def scheduler_loop():
                     start_recording(cam,cfg)
                 elif not should_record(cam) and running:
                     stop_recording(cam["id"])
-            apply_retention(cfg)
+            apply_retention(cfg); cleanup_empty_recordings(cfg)
         except Exception:
             pass
         time.sleep(60)

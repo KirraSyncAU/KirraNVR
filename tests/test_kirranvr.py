@@ -140,3 +140,43 @@ class TestPreviewOnTest(unittest.TestCase):
         self.assertIn("preview_snapshot_url",app.PAGE); self.assertIn("Preview unavailable",app.PAGE)
         body,ctype=app.snapshot(cam); self.assertTrue(body)
         self.assertIn("showPreview",app.PAGE)
+
+class TestPlaybackRecording(unittest.TestCase):
+    def test_alaw_audio_transcoded_not_copied(self):
+        from pathlib import Path as P
+        cmd=app.record_cmd("ffmpeg","rtsp://x/stream1",P("/srv/kirranvr/Cam"),"pcm_alaw")
+        self.assertIn("aac",cmd); self.assertNotIn("pcm_alaw",cmd)
+        self.assertIn("frag_keyframe", " ".join(cmd))
+        cmd2=app.record_cmd("ffmpeg","rtsp://x/stream1",P("/srv/kirranvr/Cam"),"aac")
+        i=cmd2.index("-c:a"); self.assertEqual(cmd2[i+1],"copy")
+        cmd3=app.record_cmd("ffmpeg","rtsp://x/stream1",P("/srv/kirranvr/Cam"),None)
+        self.assertIn("-an",cmd3)
+    def test_empty_recordings_cleaned_and_not_listed(self):
+        import tempfile, os, time
+        from pathlib import Path as P
+        app.DEMO=False
+        with tempfile.TemporaryDirectory() as d:
+            cam={"id":"abc","name":"Pargola"}
+            cfg={"cameras":[cam],"storage_path":d}
+            folder=P(d)/"Pargola"; folder.mkdir()
+            empty=folder/"2026-12-24_15-10-14.mp4"; empty.write_bytes(b"")
+            old=time.time()-3600; os.utime(empty,(old,old))
+            good=folder/"2026-12-24_15-20-00.mp4"; good.write_bytes(b"x"*5000)
+            self.assertEqual(app.cleanup_empty_recordings(cfg),1)
+            self.assertFalse(empty.exists())
+            recs=app.list_recordings(cfg)
+            self.assertEqual([r["file"] for r in recs],["2026-12-24_15-20-00.mp4"])
+            self.assertEqual(recs[0]["url"],"/api/recordings/abc/2026-12-24_15-20-00.mp4")
+            self.assertEqual(app.list_recordings(cfg,date="2026-12-25"),[])
+            self.assertIsNotNone(app.recording_file(cfg,"abc","2026-12-24_15-20-00.mp4"))
+            self.assertIsNone(app.recording_file(cfg,"abc","../config.json"))
+            self.assertIsNone(app.recording_file(cfg,"abc","2026-12-24_15-10-14.mp4"))
+    def test_playback_ui(self):
+        for tok in ('id=player','pbCam','pbDate','pbPlay','pbSeekHour','nowPlaying','controls'):
+            self.assertIn(tok, app.PAGE)
+    def test_rec_fail_backoff_and_health(self):
+        cam={"id":"zz","name":"Z"}
+        app.REC_BACKOFF.pop("zz",None); app.REC_HEALTH.pop("zz",None)
+        r=app._rec_fail(cam,"boom"); self.assertFalse(r["ok"])
+        self.assertEqual(app.record_health(cam)["state"],"error")
+        self.assertGreater(app.REC_BACKOFF["zz"]["next_try"],0)
