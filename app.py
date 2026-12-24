@@ -78,7 +78,7 @@ COMMON_RTSP_PATHS = ["/stream1","/stream2","/live","/h264","/videoMain",
   "/Streaming/Channels/101","/cam/realmonitor?channel=1&subtype=0",
   "/h264Preview_01_main","/axis-media/media.amp","/unicast/c1/s0/live"]
 RTSP_PORTS = [554,8554,10554,5544,7070,7447,2020]
-CAMERA_PORTS = RTSP_PORTS + [80,443,8000,8080,8081,8899,37777,34567,88,6036]
+CAMERA_PORTS = RTSP_PORTS + [80,443,8000,8080,8081,8899,37777,34567,88,6036,8800]
 
 def profile_for(text):
     t = (text or "").lower()
@@ -122,8 +122,8 @@ def suggest(found):
         candidates.append((PROFILES[2], 82, "port 37777 open (Dahua-style)"))
     if 8000 in ports:
         candidates.append((PROFILES[1], 80, "port 8000 open (Hikvision-style)"))
-    if 2020 in ports:
-        candidates.append((PROFILES[5], 78, "ONVIF port 2020 open (Tapo-style)"))
+    if 2020 in ports or 8800 in ports:
+        candidates.append((PROFILES[5], 80, "ONVIF/Tapo ports 2020/8800 open (Tapo-style)"))
     rtsp_port = found.get("rtsp_port") or next((x for x in RTSP_PORTS if x in ports), None)
     if rtsp_port:
         candidates.append((PROFILES[-1], 65, f"RTSP port {rtsp_port} open"))
@@ -212,12 +212,15 @@ def discover_mdns(timeout=2.5):
         pass
     return out
 
-def _tcp_open(ip, port, timeout=0.35):
-    try:
-        with socket.create_connection((ip,port),timeout=timeout):
-            return True
-    except OSError:
-        return False
+def _tcp_open(ip, port, timeout=1.2):
+    # Cross-VLAN cameras can be slow to answer; retry key ports once.
+    for attempt in range(2 if port in (554,2020,8800) else 1):
+        try:
+            with socket.create_connection((ip,port),timeout=timeout):
+                return True
+        except OSError:
+            pass
+    return False
 
 def _http_banner(ip, port):
     try:
@@ -233,8 +236,8 @@ def _http_banner(ip, port):
 
 def _rtsp_options(ip, port=554):
     try:
-        with socket.create_connection((ip,port),timeout=1.0) as s:
-            s.sendall(f"OPTIONS rtsp://{ip}:{port}/ RTSP/1.0\r\nCSeq: 1\r\n\r\n".encode())
+        with socket.create_connection((ip,port),timeout=2.5) as s:
+            s.sendall(f"OPTIONS rtsp://{ip}:{port}/stream1 RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: KirraNVR\r\n\r\n".encode())
             data = s.recv(1024).decode("utf-8","ignore")
             return "RTSP" in data, data.splitlines()[0] if data else ""
     except OSError:
@@ -272,7 +275,8 @@ def scan_subnet(cidr, max_hosts=1024):
         if not ports: return None
         rtsp_hits = [(p,)+_rtsp_options(ip,p) for p in RTSP_PORTS if p in ports]
         rtsp_ok = [h for h in rtsp_hits if h[1]]
-        known = {37777,34567,8000,8899,6036,2020,7447} & set(ports)
+        known = {37777,34567,8000,8899,6036,2020,7447,8800} & set(ports)
+        if 443 in ports and 2020 in ports: known.add(2020)  # Tapo-style
         if not rtsp_ok and not known: return None
         dev = {"ip":ip,"source":"scan","ports":ports,"name":""}
         for p in (80,8080,88):
@@ -284,7 +288,7 @@ def scan_subnet(cidr, max_hosts=1024):
         try: dev["hostname"] = socket.gethostbyaddr(ip)[0]
         except OSError: dev["hostname"] = ""
         return dev
-    with ThreadPoolExecutor(max_workers=64) as ex:
+    with ThreadPoolExecutor(max_workers=48) as ex:
         results = [r for r in ex.map(check, hosts) if r]
     return {"ok":True,"devices":results}
 
