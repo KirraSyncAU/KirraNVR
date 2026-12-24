@@ -1,4 +1,6 @@
 # Changelog
+## 0.2.3 — 25 Dec 2026
+Full-day playback: ▶ Play full day plays continuously across all segments (gaps skipped with notice), 24h timeline with moving playhead + day clock, coverage/gap summary, speeds to 16×. ⚡ Quick summary: timelapse of the whole recorded day at 60× (~24 min), 300× (~5 min, default) or 900× (~1½ min) — keyframe-only decode so it is fast on a NAS, progress bar, cached, plays in the preview window and exports as MP4. Motion-only highlights arrive with AI detection (phase 2).
 ## 0.2.2 — 25 Dec 2026
 Per-camera recording quality: Original copy (default, stream copied), H.265 compressed (CRF 28, max 1.5 Mbps, hvc1), Web 720p H.264 (CRF 26, max 0.8 Mbps), with storage estimates in the Settings dropdown, quality badge on live tile, recorder restart on change, clear error if ffmpeg lacks the encoder.
 ## 0.2.1 — 25 Dec 2026

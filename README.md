@@ -24,6 +24,7 @@ KirraNVR finds your cameras for you and suggests exactly how to add them.
 - **📺 Live view wall** — drag tiles to arrange, 1×1–4×4 layouts (saved), snapshots + live MJPEG, PTZ controls ready (ONVIF PTZ phase 2).
 - **🧭 Wizard UX** — Live / Add camera / Playback / Alerts / Settings tabs; 4-step add wizard with brand search and camera preview thumbnails.
 - **🎞️ Playback timeline + 🔔 Alerts panel** — recording bars by hour, time slider, motion/person/offline alert list.
+- **▶ Full-day playback + ⚡ Quick summary** — play the whole day continuously across segments (gaps skipped, moving playhead + day clock), or make a timelapse summary of the recorded day in ~24 min (60×), ~5 min (300×) or ~1½ min (900×) and export it as MP4.
 - **🔴 Recording** — to your pool/share, always or on a tap-the-hours
   schedule, 10-minute MP4 segments, automatic retention cleanup.
   Per-camera quality: **Original copy** (default, ~15–25 GB/day),

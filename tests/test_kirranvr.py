@@ -201,3 +201,28 @@ class TestRecordQuality(unittest.TestCase):
         self.assertIn("800k",w)
         for tok in ("qual-","QUALITIES","Storage estimate","H.265 compressed","Web 720p"):
             self.assertIn(tok,app.PAGE)
+
+class TestDayPlaybackSummary(unittest.TestCase):
+    def test_coverage_and_gaps(self):
+        recs=[{"time":"08:00:00"},{"time":"08:10:00"},{"time":"09:00:00"}]
+        cov=app.day_coverage(recs)
+        self.assertEqual(cov["segments"],3); self.assertEqual(cov["first"],"08:00")
+        self.assertEqual(cov["gaps"],[{"from":"08:20","to":"09:00","minutes":40}])
+        self.assertEqual(app.day_coverage([])["segments"],0)
+    def test_summary_cmd_and_ui(self):
+        from pathlib import Path as P
+        cmd=app.summary_cmd("ffmpeg",P("/tmp/l.txt"),P("/tmp/o.mp4"),300)
+        self.assertIn("nokey",cmd); self.assertTrue(any("setpts=PTS/300" in x for x in cmd))
+        self.assertIn("libx264",cmd)
+        for tok in ("Play full day","Quick summary","makeSummary","sumSpeed","Export summary","pbClock","playhead"):
+            self.assertIn(tok,app.PAGE)
+    def test_summary_no_recordings_and_safety(self):
+        import tempfile
+        app.DEMO=False
+        with tempfile.TemporaryDirectory() as d:
+            cfg={"cameras":[{"id":"abc","name":"Pargola"}],"storage_path":d}
+            r=app.generate_day_summary(cfg,"abc","2026-12-25",300)
+            self.assertFalse(r["ok"]); self.assertIn("nothing to summarise",r["error"])
+            self.assertFalse(app.generate_day_summary(cfg,"","2026-12-25",300)["ok"])
+            self.assertIsNone(app.summary_file(cfg,"abc","../2026-12-25-300x.mp4"))
+            self.assertIsNone(app.summary_file(cfg,"abc","2026-12-25-999x.mp4"))

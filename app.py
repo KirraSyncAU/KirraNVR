@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.1"
+VERSION = "0.2.3"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -732,6 +732,138 @@ def recording_file(cfg, camera_id, filename):
             return None
     return None
 
+# ------------------------------------------------- full-day + quick summary
+SUMMARY_SPEEDS = (60, 300, 900)   # 24h -> ~24 min / ~5 min / ~1.6 min
+SUMMARY_JOBS = {}                 # job_id -> {state,pct,message,url,download,...}
+
+def _rec_start_s(r):
+    t = r.get("time","")
+    try: return int(t[0:2])*3600 + int(t[3:5])*60 + int(t[6:8])
+    except Exception: return None
+
+def day_coverage(recordings):
+    """Coverage of one camera/day from segment start times (10-min segments).
+    Gaps = wall-clock holes between segments; full-day play skips them."""
+    recs = sorted([r for r in recordings if _rec_start_s(r) is not None],
+                  key=_rec_start_s)
+    if not recs:
+        return {"segments":0,"recorded_minutes":0,"first":"","last":"","gaps":[]}
+    recorded = 0; gaps = []
+    for i, r in enumerate(recs):
+        start = _rec_start_s(r)
+        nxt = _rec_start_s(recs[i+1]) if i+1 < len(recs) else None
+        dur = min(600, nxt-start) if nxt is not None else 600
+        recorded += max(0, dur)
+        if nxt is not None and nxt-(start+600) > 120:
+            gaps.append({"from":f"{(start+600)//3600:02d}:{(start+600)%3600//60:02d}",
+                         "to":recs[i+1]["time"][:5],
+                         "minutes":round((nxt-(start+600))/60)})
+    return {"segments":len(recs),"recorded_minutes":round(recorded/60),
+            "first":recs[0]["time"][:5],"last":recs[-1]["time"][:5],"gaps":gaps}
+
+def summary_path(cfg, camera_id, date, speed):
+    return (Path(cfg.get("storage_path","/srv/kirranvr")) / ".summaries" /
+            camera_id / f"{date}-{speed}x.mp4")
+
+def summary_cmd(ffmpeg, list_file, out, speed):
+    """Timelapse: keyframe-only decode (fast on a NAS), timestamps compressed
+    by `speed`, 25 fps out, max 720p, no audio. Gaps between segments are
+    removed — the summary covers recorded time."""
+    return [ffmpeg,"-hide_banner","-loglevel","error","-y",
+        "-skip_frame","nokey","-f","concat","-safe","0","-i",str(list_file),
+        "-an","-vf",f"setpts=PTS/{speed},fps=25,scale='min(1280,iw)':-2,format=yuv420p",
+        "-c:v","libx264","-preset","veryfast","-crf","26","-maxrate","1500k",
+        "-bufsize","3000k","-movflags","+faststart",
+        "-progress","pipe:1","-nostats",str(out)]
+
+def _summary_segments(cfg, camera_id, date):
+    cam = next((c for c in cfg["cameras"] if c["id"]==camera_id), None)
+    if not cam: return None, []
+    folder = recording_dir(cfg, cam); segs = []
+    if folder.exists():
+        for f in sorted(folder.glob(f"{date}_*.mp4")):
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.mp4", f.name) \
+               and f.stat().st_size >= 1024:
+                segs.append(f)
+    return cam, segs
+
+def generate_day_summary(cfg, camera_id, date, speed, progress=None):
+    """Build (or reuse cached) day-summary timelapse. Returns result dict."""
+    if speed not in SUMMARY_SPEEDS: speed = 300
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date or ""):
+        return {"ok":False,"error":"Pick a date first."}
+    if DEMO:
+        return {"ok":True,"cached":True,"url":f"/api/recordings/demo/{date}_18-00-00.mp4",
+                "download":f"/api/recordings/demo/{date}_18-00-00.mp4?download=1",
+                "message":"DEMO summary (sample clip)"}
+    cam, segs = _summary_segments(cfg, camera_id, date)
+    if not cam: return {"ok":False,"error":"Pick one camera for the summary (not All cameras)."}
+    if not segs:
+        return {"ok":False,"error":f"No recordings for {cam['name']} on {date} yet — nothing to summarise."}
+    out = summary_path(cfg, camera_id, date, speed)
+    newest = max(f.stat().st_mtime for f in segs)
+    url = f"/api/summary/file/{camera_id}/{out.name}"
+    if out.is_file() and out.stat().st_size >= 1024 and out.stat().st_mtime >= newest:
+        return {"ok":True,"cached":True,"url":url,"download":url+"?download=1",
+                "size_mb":round(out.stat().st_size/1048576,1),
+                "message":f"⚡ {speed}× summary ready (already made)"}
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg: return {"ok":False,"error":"ffmpeg not installed — run the KirraNVR installer."}
+    if not encoder_available(ffmpeg, "libx264"):
+        return {"ok":False,"error":"ffmpeg on this NAS has no libx264 encoder for summaries."}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    list_file = out.with_suffix(".txt"); tmp = out.with_name(out.stem+".tmp.mp4")
+    list_file.write_text("".join(
+        "file '%s'\n" % str(f).replace("'","'\\''") for f in segs))
+    expected_s = max(1.0, len(segs)*600/speed)
+    try:
+        proc = subprocess.Popen(summary_cmd(ffmpeg, list_file, tmp, speed),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for line in proc.stdout:
+            m = re.match(r"out_time_ms=(\d+)", line.strip())
+            if m and progress:
+                progress(min(99, int(int(m.group(1))/1e6/expected_s*100)))
+        err = proc.stderr.read() if proc.stderr else ""
+        if proc.wait() != 0 or not tmp.is_file() or tmp.stat().st_size < 1024:
+            tmp.unlink(missing_ok=True)
+            return {"ok":False,"error":"Summary failed: "+_redact(err).strip()[-300:]}
+        tmp.replace(out)
+    finally:
+        list_file.unlink(missing_ok=True)
+    if progress: progress(100)
+    return {"ok":True,"cached":False,"url":url,"download":url+"?download=1",
+            "size_mb":round(out.stat().st_size/1048576,1),"segments":len(segs),
+            "message":f"⚡ {speed}× summary ready — {len(segs)} segments, "
+                      f"about {max(1,round(len(segs)*10*60/speed/60))} min"}
+
+def start_day_summary(data):
+    cfg = load_config()
+    camera_id = data.get("camera",""); date = data.get("date","")
+    try: speed = int(data.get("speed",300))
+    except Exception: speed = 300
+    if speed not in SUMMARY_SPEEDS: speed = 300
+    job_id = secrets.token_urlsafe(8)
+    job = {"state":"running","pct":0,"message":f"Making {speed}× day summary…"}
+    SUMMARY_JOBS[job_id] = job
+    def run():
+        try:
+            r = generate_day_summary(cfg, camera_id, date, speed,
+                    progress=lambda p: job.update(pct=p))
+        except Exception as ex:
+            r = {"ok":False,"error":f"Summary failed: {ex}"}
+        job.update(state="done" if r.get("ok") else "error", pct=100 if r.get("ok") else job["pct"],
+                   message=r.get("message") or r.get("error",""), url=r.get("url",""),
+                   download=r.get("download",""), size_mb=r.get("size_mb"))
+    threading.Thread(target=run, daemon=True).start()
+    return {"ok":True,"job":job_id}
+
+def summary_file(cfg, camera_id, filename):
+    if not re.fullmatch(r"[\w-]+", camera_id or ""): return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}-(60|300|900)x\.mp4", filename or ""):
+        return None
+    f = Path(cfg.get("storage_path","/srv/kirranvr"))/".summaries"/camera_id/filename
+    return f if f.is_file() and f.stat().st_size >= 1024 else None
+
 _demo_mp4 = None
 def demo_recording_bytes():
     global _demo_mp4
@@ -830,6 +962,9 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .recbtn{display:block;width:100%;text-align:left;margin:4px 0;background:#33265e;color:#fff;font-weight:400}
 .recbtn.playing{background:#2e7d4f}.health-err{color:#ff9a9a;font-size:13px}
 .timeline .now{position:absolute;top:0;bottom:0;width:2px;background:#ff5a5a}
+.timeline .playhead{position:absolute;top:0;bottom:0;width:3px;background:#7ee787;box-shadow:0 0 6px #7ee787;display:none}
+.sumbar{height:12px;background:#241a45;border-radius:7px;overflow:hidden;display:none;margin:6px 0}
+.sumbar div{height:100%;width:0;background:#e8b64c;transition:width .5s}
 .timeline span{position:absolute;top:3px;font-size:10px;color:#cbbcff}
 .alert{display:flex;gap:10px;padding:10px;border-bottom:1px solid #33265e}
 .tabpane{display:none}.tabpane.on{display:block}
@@ -870,14 +1005,25 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <label>Date</label><input id=pbDate type=date onchange=loadPlayback()>
 <button class=ghost onclick=loadPlayback()>↻ Refresh</button>
 <span id=pbMsg class=muted></span></div>
+<div class=row style="margin:8px 0"><button onclick=pbFullDay()>▶ Play full day</button>
+<span class=muted>Continuous play across every segment (gaps skipped). Or</span>
+<label>⚡ Quick summary</label><select id=sumSpeed>
+<option value=60>60× — full day in ~24 min</option>
+<option value=300 selected>300× — full day in ~5 min</option>
+<option value=900>900× — full day in ~1½ min</option></select>
+<button onclick=makeSummary()>⚡ Make summary</button>
+<a id=sumDl href=# download style=display:none><button class=ghost>⬇ Export summary</button></a>
+<span id=sumMsg class=muted></span></div>
+<div class=sumbar id=sumBar><div id=sumBarFill></div></div>
+<div id=pbCoverage class=muted></div>
 <video id=player controls preload=metadata playsinline></video>
 <div class=row style="margin-top:8px"><button class=ghost onclick=pbStep(-1)>⏮ Previous</button>
 <button onclick=pbToggle()>▶ / ⏸</button><button class=ghost onclick=pbStep(1)>Next ⏭</button>
 <label>Speed</label><select id=pbSpeed onchange="player.playbackRate=+this.value">
-<option>0.5</option><option selected>1</option><option>2</option><option>4</option></select>
+<option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option><option>16</option></select>
 <a id=pbDl href=# download><button class=ghost>⬇ Download</button></a>
-<b id=nowPlaying>Pick a recording below, or click a gold bar on the timeline.</b></div>
-<p class=muted>Gold bars = recordings on the chosen date. Click a bar (or drag the time slider) to play from that time.</p>
+<b id=nowPlaying>Pick a recording below, click a gold bar, or ▶ Play full day.</b> <b id=pbClock style=color:#7ee787></b></div>
+<p class=muted>Gold bars = recordings on the chosen date (green line = where you are in the day). Click a bar or drag the time slider to jump. Quick summary = timelapse of the whole recorded day in a few minutes, exportable as MP4. Motion-only highlights arrive with AI detection (phase 2).</p>
 <div class=timeline id=timeline></div>
 <div class=row><span>00:00</span><input id=tlRange type=range min=0 max=24 step=0.05 value=18 style=flex:1
  oninput="tlLabel.textContent=fmtHour(this.value)" onchange=pbSeekHour(this.value)><b id=tlLabel>18:00</b></div>
@@ -981,7 +1127,12 @@ async function loadPlayback(){const cam=$('#pbCam').value,date=$('#pbDate').valu
  $('#recordings').innerHTML=pbRecs.length?pbRecs.map((r,i)=>
   `<button class="recbtn${i==pbIdx?' playing':''}" onclick=pbPlay(${i})>${i==pbIdx?'▶':'🎞️'} ${esc(r.camera)} — ${esc(r.date)} ${esc(r.time)} (${r.size_mb} MB)</button>`).join('')
   :'No recordings for this camera/date yet. Recordings appear here once the camera has recorded (10-minute segments).';
- $('#pbMsg').textContent=pbRecs.length?pbRecs.length+' recording(s)':'';}
+ $('#pbMsg').textContent=pbRecs.length?pbRecs.length+' recording(s)':'';
+ const cov=rr.coverage||{};
+ $('#pbCoverage').textContent=pbRecs.length?('📅 '+date+': '+cov.segments+' segments · about '+
+  Math.floor(cov.recorded_minutes/60)+'h '+String(cov.recorded_minutes%60).padStart(2,'0')+
+  'm recorded ('+cov.first+'–'+cov.last+')'+(cov.gaps&&cov.gaps.length?
+  ' · gaps skipped in full-day play: '+cov.gaps.map(g=>g.from+'–'+g.to).join(', '):' · no gaps')):'';}
 function pbPlay(i,offset){if(i<0||i>=pbRecs.length)return;pbIdx=i;const r=pbRecs[i],v=$('#player');
  v.src=r.url;v.playbackRate=+$('#pbSpeed').value;
  $('#nowPlaying').textContent='▶ '+r.camera+' — '+r.date+' '+r.time+' ('+r.size_mb+' MB)';
@@ -992,7 +1143,30 @@ function pbPlay(i,offset){if(i<0||i>=pbRecs.length)return;pbIdx=i;const r=pbRecs
  loadPlaybackMarks();}
 function loadPlaybackMarks(){document.querySelectorAll('#recordings .recbtn').forEach((e,i)=>{
  e.classList.toggle('playing',i==pbIdx);});}
+let pbDayMode=false;
+function pbFullDay(){if(!pbRecs.length){$('#nowPlaying').textContent='No recordings for this camera/date yet.';return;}
+ pbDayMode=true;pbPlay(0);
+ $('#nowPlaying').textContent='▶ Full day — playing continuously from '+pbRecs[0].time.slice(0,5)+' (gaps skipped)';}
 function pbStep(d){pbPlay(pbIdx+d);}
+async function makeSummary(){const cam=$('#pbCam').value,date=$('#pbDate').value,speed=+$('#sumSpeed').value;
+ if(!cam){$('#sumMsg').textContent='Pick one camera above first (not All cameras).';return;}
+ $('#sumMsg').textContent='Making '+speed+'× summary…';$('#sumBar').style.display='block';
+ $('#sumBarFill').style.width='2%';$('#sumDl').style.display='none';
+ const r=await api('/api/summary',{camera:cam,date,speed});
+ if(!r.ok||!r.job){$('#sumMsg').textContent='⚠️ '+(r.error||'Could not start summary');return;}
+ const poll=async()=>{const j=await api('/api/summary/status?job='+encodeURIComponent(r.job));
+  if(!j.ok){$('#sumMsg').textContent='⚠️ '+(j.error||'Summary job lost');$('#sumBar').style.display='none';return;}
+  $('#sumBarFill').style.width=(j.pct||0)+'%';
+  $('#sumMsg').textContent=j.message+(j.state=='running'?' '+(j.pct||0)+'%':'');
+  if(j.state=='running'){setTimeout(poll,800);return;}
+  $('#sumBar').style.display='none';
+  if(j.state=='done'&&j.url){const v=$('#player');pbDayMode=false;pbIdx=-1;
+   v.src=j.url;v.playbackRate=1;$('#pbSpeed').value='1';
+   $('#nowPlaying').textContent='⚡ '+j.message+(j.size_mb?' ('+j.size_mb+' MB)':'');
+   $('#pbClock').textContent='';
+   $('#sumDl').href=j.download||j.url;$('#sumDl').style.display='';
+   v.play().catch(()=>{});loadPlaybackMarks();}};
+ poll();}
 function pbToggle(){const v=$('#player');if(!v.src&&pbRecs.length){pbPlay(pbRecs.length-1);return;}
  v.paused?v.play():v.pause();}
 function pbSeekHour(v){const hour=+v;let best=-1;
@@ -1001,8 +1175,21 @@ function pbSeekHour(v){const hour=+v;let best=-1;
  if(best<0){$('#nowPlaying').textContent='No recording at or before '+fmtHour(hour)+' — pick a gold bar.';return;}
  const r=pbRecs[best],start=+r.time.slice(0,2)*3600+ +r.time.slice(3,5)*60+ +r.time.slice(6,8);
  pbPlay(best,Math.max(0,hour*3600-start));}
-document.addEventListener('DOMContentLoaded',()=>{const v=$('#player');
- if(v)v.onended=()=>pbStep(1);});
+document.addEventListener('DOMContentLoaded',()=>{const v=$('#player');if(!v)return;
+ v.onended=()=>{if(pbIdx+1<pbRecs.length){const cur=pbRecs[pbIdx],nxt=pbRecs[pbIdx+1];
+   const cs=+cur.time.slice(0,2)*3600+ +cur.time.slice(3,5)*60+ +cur.time.slice(6,8);
+   const ns=+nxt.time.slice(0,2)*3600+ +nxt.time.slice(3,5)*60+ +nxt.time.slice(6,8);
+   pbPlay(pbIdx+1);
+   if(ns-(cs+600)>120)$('#nowPlaying').textContent='⏭ Skipped gap — now '+nxt.camera+' '+nxt.time.slice(0,5);
+  }else{$('#nowPlaying').textContent='⏹ End of recordings for this date.';pbDayMode=false;}};
+ v.ontimeupdate=()=>{const r=pbRecs[pbIdx];if(!r)return;
+  const start=+r.time.slice(0,2)*3600+ +r.time.slice(3,5)*60+ +r.time.slice(6,8);
+  const t=start+(v.currentTime||0);
+  $('#pbClock').textContent='🕐 '+String(Math.floor(t/3600)%24).padStart(2,'0')+':'+
+   String(Math.floor(t/60)%60).padStart(2,'0')+':'+String(Math.floor(t)%60).padStart(2,'0');
+  let ph=document.querySelector('#timeline .playhead');
+  if(!ph){ph=document.createElement('div');ph.className='playhead';$('#timeline').appendChild(ph);}
+  ph.style.display='block';ph.style.left=(t/86400*100)+'%';};});
 function refreshSnap(btn,id){btn.closest('.cam').querySelector('img').src=`/api/cameras/${id}/snapshot?t=${Date.now()}`}
 async function discover(){wizStep(1);$('#discMsg').textContent='Searching ONVIF + mDNS + network…';
  const r=await api('/api/discover',{cidr:$('#cidr').value});foundDevs=r.devices||[];
@@ -1209,7 +1396,18 @@ class Handler(BaseHTTPRequestHandler):
             q=parse_qs(urlparse(self.path).query)
             recs=list_recordings(cfg,q.get("camera",[""])[0],q.get("date",[""])[0])
             return self.send_json({"recordings":recs,"markers":timeline_markers(recs),
+                "coverage":day_coverage(recs),
                 "cameras":[{"id":c["id"],"name":c["name"]} for c in cfg["cameras"]]})
+        if path == "/api/summary/status":
+            q=parse_qs(urlparse(self.path).query)
+            job=SUMMARY_JOBS.get(q.get("job",[""])[0])
+            if not job: return self.send_json({"ok":False,"error":"Summary job not found — press Make summary again."},404)
+            return self.send_json({"ok":True,**job})
+        sm = re.match(r"/api/summary/file/([\w-]+)/([A-Za-z0-9_.-]+\.mp4)$", path)
+        if sm:
+            f = summary_file(cfg, sm.group(1), sm.group(2))
+            if not f: return self.send_json({"error":"summary not found"},404)
+            with open(f,"rb") as fh: return self._send_range(fh, f.stat().st_size, sm.group(2))
         rm = re.match(r"/api/recordings/([\w-]+)/([A-Za-z0-9_.-]+\.mp4)$", path)
         if rm:
             return self.serve_recording(cfg, rm.group(1), rm.group(2))
@@ -1333,6 +1531,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/cameras": return self.send_json(camera_action(data))
         if path == "/api/layout": return self.send_json(save_layout(data.get("order",[]),data.get("cols",2)))
         if path == "/api/ptz": return self.send_json(ptz_action(data.get("id",""),data.get("direction","")))
+        if path == "/api/summary": return self.send_json(start_day_summary(data))
         if path == "/api/alerts": return self.send_json(alerts_list())
         if path == "/api/record":
             cfg = load_config()
