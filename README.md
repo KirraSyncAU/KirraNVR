@@ -1,0 +1,70 @@
+# KirraNVR — cameras made easy
+
+**Auto-discover your cameras, one-click add, record to your NAS — open
+source, no limitations, no subscription.**
+
+KirraNVR is the camera/NVR app from
+[KirraNAS OS](https://github.com/KirraSyncAU/KirraNAS), also standalone on
+any Linux server. Other NVRs make you hunt for RTSP paths and edit YAML.
+KirraNVR finds your cameras for you and suggests exactly how to add them.
+
+![KirraNVR live view](docs/screenshot-live.svg)
+![KirraNVR discover wizard](docs/screenshot-discover.svg)
+
+## Features (phase 1)
+
+- **🔍 Auto-discovery** — ONVIF WS-Discovery, mDNS and network scan find
+  cameras on your LAN automatically.
+- **💡 Adding suggestions** — brand/model recognised (Hikvision,
+  Dahua/Amcrest, Reolink, Axis, Tapo/VIGI, UniFi, Foscam, generic ONVIF)
+  with main/sub stream URLs, confidence score and setup notes.
+- **➕ One-click add** — pick a suggestion, enter camera username/password,
+  Test stream, done. No YAML, no RTSP path hunting.
+- **📺 Live view grid** — snapshots + live MJPEG proxy in any browser.
+- **🔴 Recording** — to your pool/share, always or on a tap-the-hours
+  schedule, 10-minute MP4 segments, automatic retention cleanup.
+- **⚙️ Graphical configuration** — storage, retention slider, per-camera
+  record mode and detection toggles, alerts webhook/email.
+- **🔐 KirraNAS login** — "Continue with KirraNAS" SSO / gatekeeper when
+  integrated; PAM host login standalone.
+- **🧠 AI roadmap** — local motion/person/vehicle detection (phase 2),
+  PTZ, zones, timeline, camera-VLAN wizard (phase 3). See
+  [docs/DESIGN.md](docs/DESIGN.md).
+
+## Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/install.sh | sudo bash
+```
+
+Then open `http://<server-ip>:8770/` and sign in with your Linux
+username/password. In KirraNAS, install KirraNVR from the App Store /
+dock and open it through the gatekeeper with your KirraNAS login.
+
+## Try the demo (no cameras needed)
+
+```bash
+python3 app.py --demo --port 8770
+# open http://127.0.0.1:8770/  login demo / demo
+# press Discover — simulated Hikvision/Reolink/Tapo cameras appear
+```
+
+## Safety & privacy
+
+Only record cameras you own or have permission to monitor. Put cameras on
+a separate VLAN with no internet access where possible, change default
+camera passwords, and use KirraNAS Remote Access (Tailscale/Cloudflare)
+instead of port-forwarding. Camera passwords are stored only in
+`config.json` (mode 600) and never shown in the UI.
+
+## Credit & licence
+
+KirraSyncAU builds open, secure, subscription-free software. KirraNVR is
+led by founder Rasel Mahmud — concept, product vision and project
+management — with development executed by Ashi and Arizrah as part of the
+KirraSyncAU team.
+
+MIT licensed. Feature ideas were studied from iSpy/Agent DVR, Frigate
+(MIT) and OpenNVR (AGPL-3.0) as reference only — clean-room
+implementation, no code or branding copied; see docs/DESIGN.md and
+[COPYRIGHT.md](COPYRIGHT.md). Copyright contact: KirraSyncAU@gmail.com

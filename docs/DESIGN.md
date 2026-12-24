@@ -1,0 +1,78 @@
+# KirraNVR — design
+
+KirraNVR is a KirraSyncAU product, conceived and led by Rasel Mahmud
+(Founder — concept, vision, project direction) and developed by the
+KirraSyncAU engineering team (Ashi and Arizrah, AI development assistants).
+
+## Why
+
+Existing NVRs are powerful but hard to set up: Frigate needs YAML editing
+and knowing each camera's RTSP path; iSpy/Agent DVR has a huge camera
+database but remote access/AI are subscription features; OpenNVR is an
+AI platform first. Rasel's brief (24 Dec 2026): **user ease and graphical
+configuration, auto-discover cameras, adding suggestions** — a normal
+user should plug in a camera, press Discover, pick the suggestion, type
+the camera password, and be recording. No YAML, no RTSP path hunting.
+
+## Reference projects (ideas only — clean-room, no code/branding copied)
+
+| Project | Licence | What we learned | What we do differently |
+|---|---|---|---|
+| iSpy / Agent DVR (ispysoftware/ispy) | Proprietary; free local personal use, subscription for remote/AI/business | Huge per-brand camera database, network camera wizard, ONVIF available-list | Open source MIT, no subscription, brand profiles built-in, KirraNAS SSO |
+| Frigate (blakeblackshear/frigate) | MIT code; "Frigate" trademark reserved | Motion-gated local AI object detection, sub-stream detect / main-stream record, retention by event, low-latency live | Graphical setup instead of YAML; discovery + suggestions; AI is phase 2, optional accelerator |
+| OpenNVR (open-nvr/open-nvr) | AGPL-3.0 core, Apache-2.0 SDKs | Any-camera/any-model contract, camera network isolation, audit trail, app catalog | Simpler home/small-site focus; camera VLAN guidance; no AGPL code used |
+
+Upstream projects are credited here as inspiration. KirraNVR contains no
+code, assets or branding from them and does not fork them. Optional future
+integration (e.g. running Frigate as a KirraNAS bundle behind the
+gatekeeper, credited upstream) remains possible under its MIT licence.
+
+## Phase 1 (built)
+
+- **Discovery**: ONVIF WS-Discovery (multicast probe, parse ProbeMatches
+  scopes/name/hardware), mDNS (`_rtsp._tcp`/`_onvif._tcp` via avahi when
+  present), subnet scan (TCP probe of camera ports 554/8554/80/443/8000/
+  8080/37777/2020/88/7447, HTTP title/server banner, RTSP OPTIONS).
+- **Suggestions**: brand profiles (Hikvision, Dahua/Amcrest, Reolink, Axis,
+  Tapo/VIGI, UniFi, Foscam, generic ONVIF/RTSP) with main/sub RTSP
+  templates, snapshot URL, setup notes and a confidence score + reason
+  ("port 37777 open", "ONVIF reply", "brand identified").
+- **One-click add wizard**: Discover → suggestion card → name/username/
+  password → Test stream (ffprobe codec/resolution) → Add.
+- **Live view grid**: snapshot refresh + MJPEG live proxy (ffmpeg,
+  sub-stream, 5 fps) so browsers need no RTSP support and cameras see one
+  connection.
+- **Recording**: ffmpeg segment recorder (10-minute MP4, stream copy, no
+  re-encode) to a pool/share folder, per-camera mode
+  always/schedule (tap-the-hours grid)/motion/off, retention days with
+  automatic cleanup, scheduler loop enforcing schedule + retention.
+- **Graphical config**: storage path, retention slider, per-camera
+  record mode/hours/detect toggles, alerts webhook/email fields.
+- **Auth**: PAM host login standalone; KirraNAS OIDC ("Continue with
+  KirraNAS") when issuer configured; KirraNAS gatekeeper front door when
+  installed as a bundle. Camera passwords stored only in config.json
+  (mode 600), masked in every API/UI response.
+- **Demo mode**: simulated discovery (Hikvision/Reolink/Tapo) + demo
+  cameras, no hardware needed.
+
+## Roadmap
+
+- **Phase 2 — motion/AI (Frigate-style)**: motion gating on sub-stream,
+  local object detection (person/vehicle/animal; CPU/OpenVINO/Coral
+  optional), zones/masks drawn in UI, event clips + snapshots, alerts
+  (webhook/email/push), retention by event type, timeline playback.
+- **Phase 3**: ONVIF PTZ control + presets, two-way audio where supported,
+  ONVIF event subscription, camera VLAN wizard (isolate cameras, no
+  internet route — OpenNVR-style), Home Assistant MQTT discovery,
+  face/plate recognition opt-in, mobile PWA push, multi-site.
+- **Essential Eight**: 2FA/passkeys via KirraNAS SSO, audit log, camera
+  credential vaulting in KirraVault, offline/immutable recording copy via
+  KirraBackup & Sync.
+
+## Security notes
+
+- Only record cameras you own or have permission to monitor.
+- Put cameras on a separate VLAN with no internet access where possible;
+  KirraNVR is then the only way in (remote access via KirraNAS Tailscale/
+  Cloudflare wizard, never port-forward cameras).
+- Change default camera passwords; use a dedicated viewer account.

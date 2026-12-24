@@ -1,0 +1,77 @@
+import sys, unittest
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import app
+
+class ProfileTests(unittest.TestCase):
+    def test_brand_match(self):
+        self.assertEqual(app.profile_for("Hikvision DS-2CD")["brand"], "Hikvision")
+        self.assertEqual(app.profile_for("tapo c210")["brand"], "TP-Link Tapo / VIGI")
+        self.assertIsNone(app.profile_for("unknown thing"))
+    def test_rtsp_templates(self):
+        p = app.profile_for("dahua")
+        self.assertIn("channel=1&subtype=0", app.rtsp_url(p["main"], "10.0.0.5"))
+        url = app.rtsp_url(p["main"], "10.0.0.5", "admin", "p@ss word")
+        self.assertIn("admin:p%40ss%20word@", url)
+        self.assertNotIn("p@ss", app.mask_url(url))
+    def test_reolink_channel_padding(self):
+        p = app.profile_for("reolink")
+        self.assertIn("h264Preview_01_main", app.rtsp_url(p["main"], "10.0.0.6"))
+
+class SuggestTests(unittest.TestCase):
+    def test_onvif_hikvision_top(self):
+        s = app.suggest(app.DEMO_DEVICES[0])
+        self.assertEqual(s[0]["brand"], "Hikvision")
+        self.assertGreaterEqual(s[0]["confidence"], 90)
+        self.assertIn("Streaming/Channels/101", s[0]["main_rtsp"])
+    def test_dahua_port_hint(self):
+        s = app.suggest({"ip":"10.0.0.9","ports":[554,37777]})
+        self.assertEqual(s[0]["brand"], "Dahua / Amcrest")
+    def test_generic_rtsp(self):
+        s = app.suggest({"ip":"10.0.0.9","ports":[554]})
+        self.assertTrue(s and s[0]["main_rtsp"].startswith("rtsp://10.0.0.9"))
+    def test_no_ports_no_suggestion(self):
+        self.assertEqual(app.suggest({"ip":"10.0.0.9","ports":[22]}), [])
+
+class DiscoveryParseTests(unittest.TestCase):
+    XML = """<Envelope><Body><ProbeMatches><ProbeMatch>
+      <XAddrs>http://192.168.1.50/onvif/device_service</XAddrs>
+      <Scopes>onvif://www.onvif.org/name/Front_Door onvif://www.onvif.org/hardware/Hikvision_DS</Scopes>
+      </ProbeMatch></ProbeMatches></Body></Envelope>"""
+    def test_parse(self):
+        d = app.parse_ws_discovery(self.XML, "192.168.1.50")
+        self.assertEqual(d["ip"], "192.168.1.50")
+        self.assertEqual(d["name"], "Front Door")
+        self.assertEqual(app.suggest(d)[0]["brand"], "Hikvision")
+    def test_parse_garbage(self):
+        self.assertIsNone(app.parse_ws_discovery("<html>hi</html>"))
+
+class CameraTests(unittest.TestCase):
+    def setUp(self):
+        app.DEMO = True; app._DEMO_CFG = {"cameras":[],"storage_path":"/tmp/nvr",
+            "retention_days":14,"alerts":{},"oidc":{}}
+    def test_add_and_mask(self):
+        r = app.camera_action({"action":"add","name":"Door","brand":"Hikvision",
+            "main_rtsp":"rtsp://10.0.0.5:554/Streaming/Channels/101",
+            "username":"admin","password":"secret"})
+        self.assertTrue(r["ok"]); self.assertNotIn("password", r["camera"])
+        dup = app.camera_action({"action":"add","name":"Door2",
+            "main_rtsp":"rtsp://10.0.0.5:554/Streaming/Channels/101"})
+        self.assertFalse(dup["ok"])
+    def test_validate_rejects_http(self):
+        cam, err = app.validate_camera({"name":"x","main_rtsp":"http://cam/"})
+        self.assertIsNone(cam); self.assertIn("rtsp", err)
+    def test_schedule(self):
+        cam,_ = app.validate_camera({"name":"x","main_rtsp":"rtsp://h/s",
+            "record_mode":"schedule","schedule_hours":[8,9,10]})
+        import time as _t
+        self.assertTrue(app.should_record(cam, _t.struct_time((2026,1,1,9,0,0,0,1,0))))
+        self.assertFalse(app.should_record(cam, _t.struct_time((2026,1,1,22,0,0,0,1,0))))
+        cam["record_mode"]="off"; self.assertFalse(app.should_record(cam))
+    def test_demo_discover(self):
+        r = app.discover()
+        self.assertEqual(len(r["devices"]), 3)
+        self.assertTrue(all(d["suggestions"] for d in r["devices"]))
+
+if __name__ == "__main__":
+    unittest.main()
