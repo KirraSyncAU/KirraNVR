@@ -439,7 +439,7 @@ def preview_cam(token):
 def test_stream(url, username="", password="", sub_rtsp="", snapshot_url="", name="Camera"):
     """Probe an RTSP URL: OPTIONS + ffmpeg frame grab if available."""
     if DEMO:
-        return {"ok":True,"message":"DEMO: stream looks good (simulated)","codec":"h264","resolution":"1920x1080","preview_url":make_preview(url,username,password,sub_rtsp,snapshot_url,name)}
+        return {"ok":True,"message":"DEMO: stream looks good (simulated)","codec":"h264","resolution":"1920x1080","preview_url":(pv:=make_preview(url,username,password,sub_rtsp,snapshot_url,name)),"preview_snapshot_url":pv.replace("/live","/snapshot")}
     full = url
     if username and "@" not in url.split("://",1)[1].split("/",1)[0]:
         full = rtsp_url(url.replace("{host}",""), "", username, password) if False else \
@@ -456,7 +456,9 @@ def test_stream(url, username="", password="", sub_rtsp="", snapshot_url="", nam
                 s = streams[0]
                 return {"ok":True,"message":"✅ Stream works — live preview below","codec":s.get("codec_name"),
                         "resolution":f"{s.get('width')}x{s.get('height')}",
-                        "preview_url":make_preview(url,username,password,sub_rtsp,snapshot_url,name)}
+                        "preview_url":(pv:=make_preview(url,username,password,sub_rtsp,snapshot_url,name)),"preview_snapshot_url":pv.replace("/live","/snapshot")}
+            err=r.stderr or ""
+            if "401" in err: return {"ok":False,"error":"Camera rejected the username/password (401). Use the camera-account credentials (Tapo app → Advanced → Camera Account), not your Tapo/cloud login."}
             return {"ok":False,"error":"No video stream found. Check credentials/path. "+
                     (r.stderr.strip()[-200:] if r.stderr else "")}
         except Exception as ex:
@@ -465,7 +467,8 @@ def test_stream(url, username="", password="", sub_rtsp="", snapshot_url="", nam
     if m:
         ok, line = _rtsp_options(m.group(1), int(m.group(2) or 554))
         out={"ok":ok,"message":(line or "RTSP port answered")+" — live preview below" if ok else "No RTSP answer"}
-        if ok: out["preview_url"]=make_preview(url,username,password,sub_rtsp,snapshot_url,name)
+        if ok:
+            pv=make_preview(url,username,password,sub_rtsp,snapshot_url,name); out["preview_url"]=pv; out["preview_snapshot_url"]=pv.replace("/live","/snapshot")
         return out
     return {"ok":False,"error":"Invalid RTSP URL"}
 
@@ -572,28 +575,45 @@ def demo_svg(name, w=640, h=360):
       f'<text x="50%" y="{h-18}" fill="#ffd" font-family="monospace" font-size="16" '
       f'text-anchor="middle">{t}</text></svg>').encode()
 
-def snapshot(cam):
+def _cam_rtsp(cam,url):
+    if cam.get("username") and "://" in url and "@" not in url.split("://",1)[1].split("/",1)[0]:
+        url=url.replace("rtsp://",f"rtsp://{quote(cam['username'],safe='')}:{quote(cam.get('password',''),safe='')}@",1)
+    return url
+def _ffmpeg_frame(ffmpeg,url,timeout=8):
+    """One JPEG frame from RTSP (TCP). Works for H.264/H.265 by re-encoding to MJPEG."""
+    try:
+        r=subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-rtsp_transport","tcp",
+            "-i",url,"-an","-vf","scale=960:-2","-frames:v","1","-pix_fmt","yuvj420p",
+            "-c:v","mjpeg","-f","image2","-"],capture_output=True,timeout=timeout)
+        if r.returncode==0 and r.stdout[:2]==b"\xff\xd8": return r.stdout
+    except Exception: pass
+    return None
+def snapshot(cam,strict=False):
     if DEMO or not cam: return demo_svg(cam["name"] if cam else "Camera"), "image/svg+xml"
-    ffmpeg = shutil.which("ffmpeg")
-    url = cam.get("sub_rtsp") or cam["main_rtsp"]
-    if cam.get("username") and "@" not in url.split("://",1)[1].split("/",1)[0]:
-        url = url.replace("rtsp://",f"rtsp://{quote(cam['username'],safe='')}:{quote(cam.get('password',''),safe='')}@",1)
+    ffmpeg=shutil.which("ffmpeg")
+    urls=[]
+    for u in (cam.get("sub_rtsp"),cam.get("main_rtsp")):
+        if u and u not in urls: urls.append(u)
     if ffmpeg:
-        try:
-            r = subprocess.run([ffmpeg,"-hide_banner","-loglevel","error","-rtsp_transport","tcp",
-                "-i",url,"-frames:v","1","-f","image2","-"],capture_output=True,timeout=12)
-            if r.returncode==0 and r.stdout: return r.stdout, "image/jpeg"
-        except Exception: pass
+        for u in urls:  # sub first (lighter), main as fallback — Tapo stream2 can refuse
+            body=_ffmpeg_frame(ffmpeg,_cam_rtsp(cam,u))
+            if body: return body,"image/jpeg"
     if cam.get("snapshot_url"):
         try:
-            req = urllib.request.Request(cam["snapshot_url"])
+            req=urllib.request.Request(cam["snapshot_url"])
             if cam.get("username"):
-                token = base64.b64encode(f"{cam['username']}:{cam.get('password','')}".encode()).decode()
+                token=base64.b64encode(f"{cam['username']}:{cam.get('password','')}".encode()).decode()
                 req.add_header("Authorization","Basic "+token)
             with urllib.request.urlopen(req,timeout=6) as resp:
-                return resp.read(), resp.headers.get("Content-Type","image/jpeg")
+                body=resp.read()
+                if body[:2]==b"\xff\xd8": return body,"image/jpeg"
         except Exception: pass
-    return demo_svg(cam["name"]+" — offline?"), "image/svg+xml"
+    if strict: return None,None
+    svg=(f'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360">'
+      f'<rect width="100%" height="100%" fill="#3a1430"/>'
+      f'<text x="50%" y="46%" fill="#fff" font-family="sans-serif" font-size="24" text-anchor="middle">Preview unavailable</text>'
+      f'<text x="50%" y="56%" fill="#ffd" font-family="sans-serif" font-size="16" text-anchor="middle">Check camera account username/password, then Test again</text></svg>').encode()
+    return svg,"image/svg+xml"
 
 # ---------------------------------------------------------------- UI
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8>
@@ -765,10 +785,16 @@ function renderFound(){const q=($('#brandSearch').value||'').toLowerCase();
     <div class=muted>${esc(s.main_rtsp)}${s.note?' · '+esc(s.note):''}</div>`).join('')}
    <div id=msg-${di} class=muted></div></div></div></div>`;}).join('')
   ||'<p class=muted>No cameras match. Clear brand search, check same network, or use manual add.</p>';}
-function showPreview(el,r){el.innerHTML='';const d=document.createElement('div');d.textContent=r.message||r.error||'';el.appendChild(d);
- if(r.ok&&r.preview_url){const img=document.createElement('img');img.src=r.preview_url;img.alt='Live camera preview';
-  img.style.cssText='width:100%;max-width:640px;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:#000;margin-top:8px';
-  img.onerror=()=>{d.textContent+=' (preview could not load — check camera account/password)';};el.appendChild(img);}}
+function showPreview(el,r){if(el._pvTimer)clearInterval(el._pvTimer);el.innerHTML='';const d=document.createElement('div');d.textContent=r.message||r.error||'';el.appendChild(d);
+ if(r.ok&&(r.preview_snapshot_url||r.preview_url)){const snap=r.preview_snapshot_url||r.preview_url.replace(/\/live$/,'/snapshot');
+  const img=document.createElement('img');img.alt='Live camera preview';
+  img.style.cssText='width:100%;max-width:640px;aspect-ratio:16/9;object-fit:cover;border-radius:10px;background:#241a45;margin-top:8px';
+  const note=document.createElement('div');note.textContent='Loading live preview…';el.appendChild(img);el.appendChild(note);
+  let fails=0;const load=()=>{img.src=snap+'?t='+Date.now();};
+  img.onload=()=>{fails=0;note.textContent='Live preview (refreshes every 2s)';};
+  img.onerror=()=>{fails++;note.textContent='⚠️ Preview unavailable — camera did not return a frame. Check camera-account username/password, then Test again.'+(fails<3?' Retrying…':'');
+   if(fails>=3&&el._pvTimer){clearInterval(el._pvTimer);el._pvTimer=null;}};
+  load();el._pvTimer=setInterval(load,2000);}}
 async function testSugg(di,si){wizStep(3);const s=foundDevs[di].suggestions[si];
  $('#msg-'+di).textContent='Testing stream…';
  const r=await api('/api/test',{url:s.main_rtsp,sub_rtsp:s.sub_rtsp,snapshot_url:s.snapshot_url,name:s.name_suggestion,username:$('#un-'+di+'-'+si).value,password:$('#pw-'+di+'-'+si).value});
@@ -952,7 +978,8 @@ class Handler(BaseHTTPRequestHandler):
             cam = preview_cam(pm.group(1))
             if not cam: return self.send_json({"error":"preview expired — press Test again"},404)
             if pm.group(2) == "snapshot":
-                body, ctype = snapshot(cam)
+                body, ctype = snapshot(cam,strict=True)
+                if not body: return self.send_json({"error":"Preview unavailable — camera did not return a frame. Check camera-account username/password."},502)
                 self.send_response(200); self.send_header("Content-Type",ctype)
                 self.send_header("Cache-Control","no-store")
                 self.send_header("Content-Length",str(len(body))); self.end_headers()
@@ -971,6 +998,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.live_mjpeg(cam)
         return self.send_json({"error":"not found"},404)
     def live_mjpeg(self, cam):
+        if not DEMO:
+            body,_=snapshot(cam,strict=True)
+            if not body: return self.send_json({"error":"Preview unavailable — camera did not return a frame. Check camera-account username/password."},502)
         self.send_response(200)
         self.send_header("Content-Type","multipart/x-mixed-replace; boundary=frame")
         self.send_header("Cache-Control","no-store"); self.end_headers()
@@ -987,7 +1017,7 @@ class Handler(BaseHTTPRequestHandler):
         if cam.get("username") and "@" not in url.split("://",1)[1].split("/",1)[0]:
             url = url.replace("rtsp://",f"rtsp://{quote(cam['username'],safe='')}:{quote(cam.get('password',''),safe='')}@",1)
         proc = subprocess.Popen([ffmpeg,"-hide_banner","-loglevel","error","-rtsp_transport","tcp",
-            "-i",url,"-vf","fps=5,scale=960:-2","-f","mpjpeg","-q:v","6","-"],
+            "-i",url,"-an","-vf","fps=5,scale=960:-2","-pix_fmt","yuvj420p","-c:v","mjpeg","-f","mpjpeg","-q:v","6","-"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             while True:

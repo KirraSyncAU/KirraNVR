@@ -136,6 +136,7 @@ class TestPreviewOnTest(unittest.TestCase):
         self.assertTrue(r["ok"]); self.assertIn("/api/preview/",r["preview_url"])
         token=r["preview_url"].split("/")[3]
         cam=app.preview_cam(token); self.assertEqual(cam["username"],"u")
-        self.assertNotIn("secretpw",r["preview_url"])
+        self.assertNotIn("secretpw",r["preview_url"]); self.assertTrue(r["preview_snapshot_url"].endswith("/snapshot"))
+        self.assertIn("preview_snapshot_url",app.PAGE); self.assertIn("Preview unavailable",app.PAGE)
         body,ctype=app.snapshot(cam); self.assertTrue(body)
         self.assertIn("showPreview",app.PAGE)
