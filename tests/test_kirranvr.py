@@ -114,6 +114,16 @@ class UxTests(unittest.TestCase):
         self.assertEqual(m[0]["hour"],18.5)
         for token in ("wizSteps","brandSearch","timeline","alertsList","ptzHtml","draggable"):
             self.assertIn(token, app.PAGE)
+    def test_no_browser_popups_in_app_dialogs(self):
+        # Rasel 25 Dec 2026: "Saved." must be an in-app toast, never a
+        # browser alert; same for confirm/prompt anywhere in the UI.
+        import re
+        self.assertIsNone(re.search(r"\b(alert|confirm|prompt)\s*\(", app.PAGE))
+        self.assertIsNone(re.search(r"\b(alert|confirm|prompt)\s*\(", app.LOGIN))
+        for token in ("function toast(", "function notify(", "function confirmDlg(",
+                      "function promptDlg(", "notify(r);load();",
+                      "await confirmDlg('Remove this camera?"):
+            self.assertIn(token, app.PAGE)
 
 class TestMultiSubnetEye(unittest.TestCase):
     def test_parse_cidrs(self):

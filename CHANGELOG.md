@@ -1,4 +1,7 @@
 # Changelog
+## 0.2.5 — 25 Dec 2026
+No browser popups: every status message (Saved, recording start/stop, PTZ, settings, folder pick) now shows as an in-app floating toast (green success / red error / blue info, auto-dismiss, ✕ to close), and Remove camera uses an in-app floating confirmation dialog (Esc / click outside cancels). No alert/confirm/prompt anywhere in the UI.
+
 ## 0.2.4 — 25 Dec 2026
 KirraNAS module sync: cameras/settings changed in the KirraNAS KirraNVR module (quality, mode, retention, storage) sync into the bundle config, and the recorder restarts a camera within a minute when its quality changed externally. Settings: 📁 Browse picker for Record-to folder (pools/mounts/homes), top keep-days slider clarified as default for new cameras with explicit Apply-to-all (per-camera Keep days overrides). Reinstalling the bundle from KirraNAS now rebuilds the image so updates land (data/config kept).
 ## 0.2.3 — 25 Dec 2026

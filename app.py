@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.4"
+VERSION = "0.2.5"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -977,6 +977,16 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .timeline span{position:absolute;top:3px;font-size:10px;color:#cbbcff}
 .alert{display:flex;gap:10px;padding:10px;border-bottom:1px solid #33265e}
 .tabpane{display:none}.tabpane.on{display:block}
+#toasts{position:fixed;right:16px;bottom:16px;z-index:200;display:flex;flex-direction:column;gap:8px;max-width:min(92vw,420px)}
+.toast{background:#2e7d4f;color:#fff;padding:12px 16px;border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.45);
+ font-weight:600;display:flex;gap:10px;align-items:flex-start;animation:toastIn .18s ease-out}
+.toast.err{background:#a83232}.toast.info{background:#33265e}
+.toast button{background:transparent;color:#fff;padding:0 2px;font-size:15px;line-height:1}
+@keyframes toastIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.dlgOverlay{position:fixed;inset:0;background:rgba(10,6,24,.66);z-index:210;display:grid;place-items:center;padding:16px}
+.dlg{background:#241a45;border:1px solid #4a3a7d;border-radius:16px;padding:20px;max-width:440px;width:100%;
+ box-shadow:0 16px 48px rgba(0,0,0,.55)} .dlg p{margin:0 0 16px;line-height:1.45}
+.dlg .row{justify-content:flex-end}
 </style></head><body>
 <header><b>📹 KirraNVR</b><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
@@ -1067,6 +1077,46 @@ Put cameras on a separate VLAN with no internet where possible.</p></div></secti
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[];
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+/* In-app status: floating toast + dialog — never browser alert/confirm/prompt popups. */
+function toast(msg,kind){let box=document.getElementById('toasts');
+ if(!box){box=document.createElement('div');box.id='toasts';box.setAttribute('aria-live','polite');document.body.appendChild(box);}
+ const t=document.createElement('div');t.className='toast'+(kind=='err'?' err':kind=='info'?' info':'');
+ t.setAttribute('role',kind=='err'?'alert':'status');
+ const s=document.createElement('span');s.style.flex='1';
+ s.textContent=(kind=='err'?'❌ ':kind=='info'?'ℹ️ ':'✅ ')+(msg||'Done.');
+ const x=document.createElement('button');x.textContent='✕';x.title='Dismiss';
+ x.onclick=()=>t.remove();t.append(s,x);box.appendChild(t);
+ setTimeout(()=>{t.style.opacity='0';t.style.transition='opacity .3s';setTimeout(()=>t.remove(),320);},
+  kind=='err'?9000:4500);}
+function notify(r){if(r&&r.ok!==false&&!r.error)toast(r.message||'Done.');
+ else toast((r&&(r.error||r.message))||'Something went wrong.','err');}
+function confirmDlg(msg,okLabel){return new Promise(res=>{
+ const ov=document.createElement('div');ov.className='dlgOverlay';
+ ov.innerHTML='<div class=dlg role=alertdialog aria-modal=true aria-label="Please confirm"><p></p>'+
+  '<div class=row><button class=ghost data-a=no>Cancel</button>'+
+  '<button class=danger data-a=yes></button></div></div>';
+ ov.querySelector('p').textContent=msg;
+ ov.querySelector('[data-a=yes]').textContent=okLabel||'Yes, continue';
+ const done=v=>{document.removeEventListener('keydown',key);ov.remove();res(v);};
+ const key=e=>{if(e.key=='Escape')done(false);};
+ document.addEventListener('keydown',key);
+ ov.onclick=e=>{if(e.target==ov)done(false);};
+ ov.querySelector('[data-a=no]').onclick=()=>done(false);
+ ov.querySelector('[data-a=yes]').onclick=()=>done(true);
+ document.body.appendChild(ov);ov.querySelector('[data-a=no]').focus();});}
+function promptDlg(msg,value){return new Promise(res=>{
+ const ov=document.createElement('div');ov.className='dlgOverlay';
+ ov.innerHTML='<div class=dlg role=dialog aria-modal=true><p></p>'+
+  '<input style="width:calc(100% - 22px);margin:0 0 14px">'+
+  '<div class=row><button class=ghost data-a=no>Cancel</button><button data-a=yes>OK</button></div></div>';
+ ov.querySelector('p').textContent=msg;const inp=ov.querySelector('input');inp.value=value||'';
+ const done=v=>{document.removeEventListener('keydown',key);ov.remove();res(v);};
+ const key=e=>{if(e.key=='Escape')done(null);if(e.key=='Enter')done(inp.value);};
+ document.addEventListener('keydown',key);
+ ov.onclick=e=>{if(e.target==ov)done(null);};
+ ov.querySelector('[data-a=no]').onclick=()=>done(null);
+ ov.querySelector('[data-a=yes]').onclick=()=>done(inp.value);
+ document.body.appendChild(ov);inp.focus();inp.select();});}
 function fmtHour(v){const h=Math.floor(v),m=Math.round((v-h)*60);return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0')}
 document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x==b));
@@ -1081,7 +1131,7 @@ async function saveLayout(){const order=[...document.querySelectorAll('#live .ca
  await api('/api/layout',{order,cols:+$('#cols').value});}
 function ptzHtml(id){const b=(d,t)=>`<button class=ghost title="PTZ ${d} (phase 2)" onclick="ptz('${id}','${d}')">${t}</button>`;
  return `<div class=ptz>${b('zoom-out','−')}${b('up','▲')}${b('zoom-in','+')}${b('left','◀')}${b('home','⌂')}${b('right','▶')}<span></span>${b('down','▼')}<span></span></div>`;}
-async function ptz(id,d){const r=await api('/api/ptz',{id,direction:d});alert(r.message||r.error);}
+async function ptz(id,d){const r=await api('/api/ptz',{id,direction:d});notify(r);}
 const QUALITIES={original:{label:'Original copy (best quality)',estimate:'~15–25 GB/day per 1080p camera',help:'Camera stream copied as-is, no recompression, almost no CPU. Best evidence quality, biggest files. Default.'},h265:{label:'H.265 compressed (save space)',estimate:'~6–14 GB/day per camera',help:'Full resolution H.265 (CRF 28, max 1.5 Mbps). Much smaller, near-original detail. Uses NAS CPU; some older browsers/players cannot play H.265.'},web720:{label:'Web 720p (smallest, plays everywhere)',estimate:'~3–7 GB/day per camera',help:'720p H.264 (CRF 26, max 0.8 Mbps), web-embed quality, smallest files, plays in every browser. Less detail for faces/plates.'}};
 function qualHelp(id){const el=document.getElementById('qualhelp-'+id),sel=document.getElementById('qual-'+id);
  if(el&&sel){const v=QUALITIES[sel.value];el.textContent='🎞️ '+v.label+': '+v.help+' Storage estimate: '+v.estimate+' (≈'+Math.round(parseFloat(v.estimate.split('–')[1])*14)+' GB for 14 days, one camera, always recording).';}}
@@ -1251,18 +1301,18 @@ async function manualAdd(){const r=await api('/api/cameras',{action:'add',name:$
 async function testManual(){$('#manualMsg').textContent='Testing stream…';
  const r=await api('/api/test',{url:$('#mUrl').value,name:$('#mName').value||'Camera',username:$('#mUser').value,password:$('#mPass').value});
  showPreview($('#manualMsg'),r);}
-async function delCam(id){if(confirm('Remove this camera? Recordings are kept.')){
- await api('/api/cameras',{action:'delete',id});load();}}
-async function rec(id,a){const r=await api('/api/record',{id,action:a});alert(r.message||r.error);load();}
+async function delCam(id){if(await confirmDlg('Remove this camera? Recordings are kept.','Remove camera')){
+ const r=await api('/api/cameras',{action:'delete',id});notify(r);load();}}
+async function rec(id,a){const r=await api('/api/record',{id,action:a});notify(r);load();}
 async function saveCam(id){const hours=[...document.querySelectorAll('#hours-'+id+' .hour.on')].map(e=>+e.textContent);
  const r=await api('/api/cameras',{action:'update',id,record_mode:$('#mode-'+id).value,
   retention_days:$('#ret-'+id).value,record_quality:$('#qual-'+id).value,schedule_hours:hours,
   detect_motion:$('#mot-'+id).checked,detect_person:$('#per-'+id).checked,detect_vehicle:$('#veh-'+id).checked});
- alert(r.message||r.error);load();}
+ notify(r);load();}
 async function saveSettings(applyAll){const r=await api('/api/cameras',{action:'settings',
  storage_path:$('#storage').value,retention_days:$('#retention').value,
  apply_retention_all:applyAll?'1':'0',
- webhook:$('#webhook').value,email:$('#email').value});alert(r.message||r.error);if(applyAll)load();}
+ webhook:$('#webhook').value,email:$('#email').value});notify(r);if(applyAll)load();}
 async function browseStorage(path){const r=await api('/api/browse?path='+encodeURIComponent(path||''));
  const box=$('#browseBox');
  if(!r.ok){box.innerHTML='<div class=card>⚠️ '+esc(r.error)+'</div>';return;}
@@ -1273,7 +1323,7 @@ async function browseStorage(path){const r=await api('/api/browse?path='+encodeU
   r.dirs.map(d=>'<div class=row><button class=ghost style="text-align:left" onclick="browseStorage(\''+esc(d)+'\')">📁 '+esc(d)+' ›</button></div>').join('')+
   (r.path&&!r.dirs.length?'<p class=muted>No sub-folders here — use ✅ above.</p>':'')+'</div>';}
 function pickStorage(p){$('#storage').value=p.replace(/\/+$/,'')+'/kirranvr';
- $('#browseBox').innerHTML='';alert('Recordings will go to '+$('#storage').value+' — press Save');}
+ $('#browseBox').innerHTML='';toast('Recordings will go to '+$('#storage').value+' — press Save','info');}
 
 function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
  i.dataset.eye=1;const w=document.createElement('span');
