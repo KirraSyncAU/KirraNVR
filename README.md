@@ -26,6 +26,11 @@ KirraNVR finds your cameras for you and suggests exactly how to add them.
 - **🎞️ Playback timeline + 🔔 Alerts panel** — recording bars by hour, time slider, motion/person/offline alert list.
 - **🔴 Recording** — to your pool/share, always or on a tap-the-hours
   schedule, 10-minute MP4 segments, automatic retention cleanup.
+  Per-camera quality: **Original copy** (default, ~15–25 GB/day),
+  **H.265 compressed** full resolution (~6–14 GB/day), or **Web 720p**
+  H.264 (~3–7 GB/day, plays in every browser) — dropdown in Settings
+  explains each with a storage estimate; changing quality restarts
+  that camera's recording.
 - **⚙️ Graphical configuration** — storage, retention slider, per-camera
   record mode and detection toggles, alerts webhook/email.
 - **🔐 KirraNAS login** — "Continue with KirraNAS" SSO / gatekeeper when

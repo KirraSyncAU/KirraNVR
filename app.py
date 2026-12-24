@@ -340,6 +340,24 @@ def discover(cidr=None):
     return {"ok":True,"cidr":", ".join(cidrs),"cidrs":cidrs,"devices":devices,
             "message":f"Scanned {', '.join(cidrs)} — found {len(devices)} possible camera(s). Pick a suggestion to add in one click."}
 
+# ---------------------------------------------------------------- recording quality
+RECORD_QUALITIES = {
+ "original": {"label":"Original copy (best quality)",
+   "estimate":"~15–25 GB/day per 1080p camera",
+   "help":"Camera stream copied as-is, no recompression, almost no CPU. Best evidence quality, biggest files. Default."},
+ "h265": {"label":"H.265 compressed (save space)",
+   "estimate":"~6–14 GB/day per camera",
+   "help":"Re-encoded to H.265 at full resolution (CRF 28, max 1.5 Mbps). Much smaller, near-original detail. Uses NAS CPU; some older browsers/players cannot play H.265."},
+ "web720": {"label":"Web 720p (smallest, plays everywhere)",
+   "estimate":"~3–7 GB/day per camera",
+   "help":"Re-encoded to 720p H.264 (CRF 26, max 0.8 Mbps) — web-embed quality, smallest files, plays in every browser. Less detail for faces/plates. Uses some NAS CPU."},
+}
+def record_quality(cam):
+    q=(cam or {}).get("record_quality","original")
+    return q if q in RECORD_QUALITIES else "original"
+def quality_info(cam):
+    q=record_quality(cam); return {"id":q, **RECORD_QUALITIES[q]}
+
 # ---------------------------------------------------------------- config
 _DEMO_CFG = None
 def load_config():
@@ -367,6 +385,7 @@ def public_camera(cam):
     c["main_rtsp_masked"] = mask_url(cam.get("main_rtsp",""))
     c["recording"] = cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None
     c["record_health"] = record_health(cam)
+    c["record_quality"] = record_quality(cam); c["quality"] = quality_info(cam)
     return c
 
 def record_health(cam):
@@ -385,6 +404,8 @@ def validate_camera(data):
         return None, "Main stream must be an rtsp:// URL (use Discover for suggestions)"
     mode = data.get("record_mode","always")
     if mode not in ("always","schedule","motion","off"): mode = "always"
+    quality = data.get("record_quality","original")
+    if quality not in RECORD_QUALITIES: quality = "original"
     try: retention = max(1, min(365, int(data.get("retention_days",14))))
     except (TypeError,ValueError): retention = 14
     hours = data.get("schedule_hours") or list(range(24))
@@ -395,7 +416,7 @@ def validate_camera(data):
            "username": data.get("username",""), "password": data.get("password",""),
            "main_rtsp": main, "sub_rtsp": (data.get("sub_rtsp") or "").strip(),
            "snapshot_url": (data.get("snapshot_url") or "").strip(),
-           "record_mode": mode, "retention_days": retention,
+           "record_mode": mode, "record_quality": quality, "retention_days": retention,
            "schedule_hours": sorted(set(hours)) or list(range(24)),
            "detect": {"motion": bool(data.get("detect_motion", True)),
                       "person": bool(data.get("detect_person", False)),
@@ -419,8 +440,14 @@ def camera_action(data):
                 merged = {**c, **{k:v for k,v in data.items() if v not in ("",None)}}
                 cam, err = validate_camera(merged)
                 if err: return {"ok":False,"error":err}
+                changed = record_quality(c) != record_quality(cam)
+                was = c["id"] in RECORDERS and RECORDERS[c["id"]].poll() is None
                 cfg["cameras"][i]=cam; save_config(cfg)
-                return {"ok":True,"message":"Saved","camera":public_camera(cam)}
+                note = ""
+                if changed and was and not DEMO:
+                    stop_recording(cam["id"]); r=start_recording(cam,cfg,force=True)
+                    note = " Recording restarted at new quality." if r.get("ok") else " ⚠️ "+r.get("error","restart failed")
+                return {"ok":True,"message":"Saved."+note,"camera":public_camera(cam)}
         return {"ok":False,"error":"Camera not found"}
     if act == "delete":
         cfg["cameras"]=[c for c in cfg["cameras"] if c["id"]!=data.get("id")]
@@ -547,15 +574,32 @@ def probe_codecs(url):
     except Exception as ex:
         return None, None, f"Stream probe failed: {ex}"
 
-def record_cmd(ffmpeg, url, out, audio_codec):
-    if audio_codec in ("aac","mp3"): audio = ["-map","0:a:0?","-c:a","copy"]
+def record_cmd(ffmpeg, url, out, audio_codec, quality="original"):
+    if quality not in RECORD_QUALITIES: quality = "original"
+    if audio_codec in ("aac","mp3") and quality=="original":
+        audio = ["-map","0:a:0?","-c:a","copy"]
     elif audio_codec: audio = ["-map","0:a:0?","-c:a","aac","-b:a","64k"]
     else: audio = ["-an"]
+    if quality=="h265":
+        video = ["-c:v","libx265","-preset","veryfast","-crf","28",
+                 "-maxrate","1500k","-bufsize","3000k","-pix_fmt","yuv420p",
+                 "-tag:v","hvc1","-force_key_frames","expr:gte(t,n_forced*10)"]
+    elif quality=="web720":
+        video = ["-vf","scale=-2:'min(720,ih)'","-c:v","libx264","-preset","veryfast",
+                 "-profile:v","high","-crf","26","-maxrate","800k","-bufsize","1600k",
+                 "-pix_fmt","yuv420p","-force_key_frames","expr:gte(t,n_forced*10)"]
+    else:
+        video = ["-c:v","copy"]
     return [ffmpeg,"-hide_banner","-loglevel","error","-rtsp_transport","tcp",
-        "-timeout","10000000","-i",url,"-map","0:v:0"] + audio + [
-        "-c:v","copy","-f","segment","-segment_time","600","-segment_format","mp4",
+        "-timeout","10000000","-i",url,"-map","0:v:0"] + audio + video + [
+        "-f","segment","-segment_time","600","-segment_format","mp4",
         "-segment_format_options","movflags=+frag_keyframe+empty_moov+default_base_moof",
         "-reset_timestamps","1","-strftime","1",str(out/"%Y-%m-%d_%H-%M-%S.mp4")]
+def encoder_available(ffmpeg, encoder):
+    try:
+        r=subprocess.run([ffmpeg,"-hide_banner","-encoders"],capture_output=True,text=True,timeout=10)
+        return encoder in (r.stdout or "")
+    except Exception: return False
 
 def _rec_fail(cam, error):
     now = time.time()
@@ -581,18 +625,23 @@ def start_recording(cam, cfg=None, force=False):
     url = _cam_rtsp(cam, cam["main_rtsp"])
     vcodec, acodec, err = probe_codecs(url)
     if err: return _rec_fail(cam, err)
+    quality = record_quality(cam)
+    enc = {"h265":"libx265","web720":"libx264"}.get(quality)
+    if enc and not encoder_available(ffmpeg, enc):
+        return _rec_fail(cam, f"ffmpeg on this NAS has no {enc} encoder for {RECORD_QUALITIES[quality]['label']} — choose Original copy or install full ffmpeg.")
     log_path = out/".ffmpeg.log"
     try:
         if log_path.exists() and log_path.stat().st_size > 1048576: log_path.unlink()
     except OSError: pass
     logf = open(log_path,"ab")
-    proc = subprocess.Popen(record_cmd(ffmpeg,url,out,acodec),
+    proc = subprocess.Popen(record_cmd(ffmpeg,url,out,acodec,quality),
                             stdout=subprocess.DEVNULL, stderr=logf)
     RECORDERS[cam["id"]] = proc
     REC_BACKOFF.pop(cam["id"],None)
     REC_HEALTH[cam["id"]] = {"state":"recording","since":time.time(),"last_error":"",
         "restarts":REC_HEALTH.get(cam["id"],{}).get("restarts",0),
-        "codec":f"{vcodec or 'video'}" + (f" + {acodec}->aac" if acodec and acodec not in ("aac","mp3") else f" + {acodec}" if acodec else "")}
+        "quality":quality,
+        "codec":(f"{vcodec or 'video'} copy" if quality=="original" else RECORD_QUALITIES[quality]["label"]) + (f" + {acodec}->aac" if acodec and acodec not in ("aac","mp3") else f" + {acodec}" if acodec else "")}
     def watch():
         rc = proc.wait()
         if RECORDERS.get(cam["id"]) is proc: RECORDERS.pop(cam["id"],None)
@@ -873,13 +922,16 @@ async function saveLayout(){const order=[...document.querySelectorAll('#live .ca
 function ptzHtml(id){const b=(d,t)=>`<button class=ghost title="PTZ ${d} (phase 2)" onclick="ptz('${id}','${d}')">${t}</button>`;
  return `<div class=ptz>${b('zoom-out','−')}${b('up','▲')}${b('zoom-in','+')}${b('left','◀')}${b('home','⌂')}${b('right','▶')}<span></span>${b('down','▼')}<span></span></div>`;}
 async function ptz(id,d){const r=await api('/api/ptz',{id,direction:d});alert(r.message||r.error);}
+const QUALITIES={original:{label:'Original copy (best quality)',estimate:'~15–25 GB/day per 1080p camera',help:'Camera stream copied as-is, no recompression, almost no CPU. Best evidence quality, biggest files. Default.'},h265:{label:'H.265 compressed (save space)',estimate:'~6–14 GB/day per camera',help:'Full resolution H.265 (CRF 28, max 1.5 Mbps). Much smaller, near-original detail. Uses NAS CPU; some older browsers/players cannot play H.265.'},web720:{label:'Web 720p (smallest, plays everywhere)',estimate:'~3–7 GB/day per camera',help:'720p H.264 (CRF 26, max 0.8 Mbps), web-embed quality, smallest files, plays in every browser. Less detail for faces/plates.'}};
+function qualHelp(id){const el=document.getElementById('qualhelp-'+id),sel=document.getElementById('qual-'+id);
+ if(el&&sel){const v=QUALITIES[sel.value];el.textContent='🎞️ '+v.label+': '+v.help+' Storage estimate: '+v.estimate+' (≈'+Math.round(parseFloat(v.estimate.split('–')[1])*14)+' GB for 14 days, one camera, always recording).';}}
 async function load(){const s=await api('/api/state');cams=s.cameras;$('#who').textContent=s.user||'';
  $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;
  $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
  const cols=(s.layout&&s.layout.cols)||2;$('#cols').value=cols;
  $('#live').className='grid c'+cols;
  $('#live').innerHTML=cams.length?cams.map(c=>`<div class="card cam" draggable=true data-id="${c.id}">
-  <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span></div>
+  <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span></div>
   ${c.record_health&&c.record_health.state=='error'?`<div class=health-err>⚠️ Recording problem: ${esc(c.record_health.last_error)}${c.record_health.retry_in_s?' (retrying automatically)':''}</div>`:''}
   <img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt="">
   <div class=row style="align-items:flex-start"><div class=row>
@@ -895,6 +947,8 @@ async function load(){const s=await api('/api/state');cams=s.cameras;$('#who').t
  $('#camSettings').innerHTML=cams.map(c=>`<div class=card><b>${esc(c.name)}</b>
   <div class=row><label>Record</label><select id=mode-${c.id}>
    ${['always','schedule','motion','off'].map(m=>`<option ${c.record_mode==m?'selected':''}>${m}</option>`).join('')}</select>
+  <label>Quality</label><select id=qual-${c.id} onchange="qualHelp('${c.id}')">
+   ${Object.entries(QUALITIES).map(([k,v])=>`<option value=${k} ${(c.record_quality||'original')==k?'selected':''}>${v.label} — ${v.estimate}</option>`).join('')}</select>
   <label>Keep days</label><input id=ret-${c.id} type=number value=${c.retention_days} style=width:70px>
   <label><input type=checkbox id=mot-${c.id} ${c.detect.motion?'checked':''}> motion</label>
   <label><input type=checkbox id=per-${c.id} ${c.detect.person?'checked':''}> person AI</label>
@@ -902,7 +956,9 @@ async function load(){const s=await api('/api/state');cams=s.cameras;$('#who').t
   <button onclick="saveCam('${c.id}')">Save</button></div>
   <div class=row id=hours-${c.id}>${[...Array(24).keys()].map(h=>
    `<span class="hour ${c.schedule_hours.includes(h)?'on':''}" onclick=this.classList.toggle('on')>${h}</span>`).join('')}</div>
-  <div class=muted>Schedule hours · stream: ${esc(c.main_rtsp_masked)}</div></div>`).join('');
+  <div class=muted id=qualhelp-${c.id}></div>
+  <div class=muted>Schedule hours · stream: ${esc(c.main_rtsp_masked)} · changing quality restarts recording. Estimates vary with motion/scene.</div></div>`).join('');
+ cams.forEach(c=>qualHelp(c.id));
  $('#alertsList').innerHTML=(s.alerts_log||[]).length?s.alerts_log.map(a=>
   `<div class=alert><span>${a.kind=='person'?'🚶':a.kind=='offline'?'⚠️':'👁️'}</span>
    <b>${esc(a.time)}</b><span><b>${esc(a.camera)}</b> — ${esc(a.message)}</span></div>`).join('')
@@ -999,7 +1055,7 @@ async function delCam(id){if(confirm('Remove this camera? Recordings are kept.')
 async function rec(id,a){const r=await api('/api/record',{id,action:a});alert(r.message||r.error);load();}
 async function saveCam(id){const hours=[...document.querySelectorAll('#hours-'+id+' .hour.on')].map(e=>+e.textContent);
  const r=await api('/api/cameras',{action:'update',id,record_mode:$('#mode-'+id).value,
-  retention_days:$('#ret-'+id).value,schedule_hours:hours,
+  retention_days:$('#ret-'+id).value,record_quality:$('#qual-'+id).value,schedule_hours:hours,
   detect_motion:$('#mot-'+id).checked,detect_person:$('#per-'+id).checked,detect_vehicle:$('#veh-'+id).checked});
  alert(r.message||r.error);load();}
 async function saveSettings(){const r=await api('/api/cameras',{action:'settings',

@@ -180,3 +180,24 @@ class TestPlaybackRecording(unittest.TestCase):
         r=app._rec_fail(cam,"boom"); self.assertFalse(r["ok"])
         self.assertEqual(app.record_health(cam)["state"],"error")
         self.assertGreater(app.REC_BACKOFF["zz"]["next_try"],0)
+
+class TestRecordQuality(unittest.TestCase):
+    def test_default_original_and_validation(self):
+        cam,err=app.validate_camera({"name":"A","main_rtsp":"rtsp://x/s"})
+        self.assertIsNone(err); self.assertEqual(cam["record_quality"],"original")
+        cam,_=app.validate_camera({"name":"A","main_rtsp":"rtsp://x/s","record_quality":"bogus"})
+        self.assertEqual(cam["record_quality"],"original")
+        cam,_=app.validate_camera({"name":"A","main_rtsp":"rtsp://x/s","record_quality":"web720"})
+        self.assertEqual(app.quality_info(cam)["id"],"web720")
+        self.assertIn("GB/day",app.quality_info(cam)["estimate"])
+    def test_record_cmd_qualities(self):
+        from pathlib import Path as P
+        o=app.record_cmd("ffmpeg","rtsp://x/s",P("/tmp/C"),"aac","original")
+        self.assertEqual(o[o.index("-c:v")+1],"copy")
+        h=app.record_cmd("ffmpeg","rtsp://x/s",P("/tmp/C"),"pcm_alaw","h265")
+        self.assertIn("libx265",h); self.assertIn("hvc1",h); self.assertIn("1500k",h)
+        w=app.record_cmd("ffmpeg","rtsp://x/s",P("/tmp/C"),"aac","web720")
+        self.assertIn("libx264",w); self.assertTrue(any("min(720,ih)" in x for x in w))
+        self.assertIn("800k",w)
+        for tok in ("qual-","QUALITIES","Storage estimate","H.265 compressed","Web 720p"):
+            self.assertIn(tok,app.PAGE)

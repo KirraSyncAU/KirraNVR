@@ -1,4 +1,6 @@
 # Changelog
+## 0.2.2 — 25 Dec 2026
+Per-camera recording quality: Original copy (default, stream copied), H.265 compressed (CRF 28, max 1.5 Mbps, hvc1), Web 720p H.264 (CRF 26, max 0.8 Mbps), with storage estimates in the Settings dropdown, quality badge on live tile, recorder restart on change, clear error if ffmpeg lacks the encoder.
 ## 0.2.1 — 25 Dec 2026
 Playback preview window (camera/date selectors, clickable timeline, prev/next, speed, download, Range seeking). Recording fix: camera audio MP4 cannot copy (e.g. Tapo pcm_alaw) is transcoded to AAC instead of ffmpeg dying and leaving 0-byte segments every minute; fragmented MP4 segments, recorder health + error on the camera tile, retry backoff, empty-segment cleanup.
 ## 0.2.0 — 24 Dec 2026
