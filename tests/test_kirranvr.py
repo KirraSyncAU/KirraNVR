@@ -303,3 +303,58 @@ class OidcHostChangeTests(unittest.TestCase):
         self.assertEqual(app.public_base(h),"https://192.168.11.12:8448")
         self.assertEqual(app.public_base({"Host":"192.168.11.12:8770"}),
                          "http://192.168.11.12:8770")
+
+class SetupWizardTests(unittest.TestCase):
+    """Rasel 25 Dec 2026: own KirraNVR login via first-run setup wizard
+    (login screen / after install), SSO optional and skips the wizard."""
+    def _cfg(self, **kw):
+        cfg={"cameras":[],"users":{},"setup_done":False,"oidc":{}}
+        cfg.update(kw); return cfg
+    def test_fresh_needs_setup_existing_not_fresh(self):
+        self.assertEqual(app.setup_state(self._cfg()),
+                         {"needs_setup":True,"fresh":True,"sso":False})
+        st=app.setup_state(self._cfg(cameras=[{"id":"c1"}]))
+        self.assertTrue(st["needs_setup"]); self.assertFalse(st["fresh"])
+        st=app.setup_state(self._cfg(oidc={"issuer":"https://nas:8768"}))
+        self.assertTrue(st["sso"])
+    def test_create_admin_hashes_and_login_works(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            orig=(app.CONFIG_PATH,app.DEMO)
+            app.CONFIG_PATH,app.DEMO=Path(td)/"config.json",False
+            try:
+                cfg=self._cfg()
+                r=app.create_own_admin(cfg,"rasel","longpassword","longpassword")
+                self.assertTrue(r["ok"])
+                self.assertTrue(cfg["setup_done"])
+                self.assertNotIn("longpassword",str(cfg["users"]))
+                self.assertEqual(app.own_user_auth(cfg,"rasel","longpassword"),"admin")
+                self.assertIsNone(app.own_user_auth(cfg,"rasel","wrongpassword"))
+                self.assertFalse(app.setup_state(cfg)["needs_setup"])
+                # persisted + reload keeps own user
+                cfg2=app.load_config()
+                self.assertEqual(app.own_user_auth(cfg2,"rasel","longpassword"),"admin")
+            finally:
+                app.CONFIG_PATH,app.DEMO=orig
+    def test_create_admin_validation(self):
+        cfg=self._cfg()
+        self.assertFalse(app.create_own_admin(cfg,"x","longpassword","longpassword")["ok"])
+        self.assertFalse(app.create_own_admin(cfg,"rasel","short","short")["ok"])
+        self.assertFalse(app.create_own_admin(cfg,"rasel","longpassword","different1")["ok"])
+    def test_sso_or_linux_choice_skips_wizard(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            orig=(app.CONFIG_PATH,app.DEMO)
+            app.CONFIG_PATH,app.DEMO=Path(td)/"config.json",False
+            try:
+                cfg=self._cfg(oidc={"issuer":"https://nas:8768"})
+                app.mark_setup_done(cfg)
+                self.assertFalse(app.setup_state(app.load_config())["needs_setup"])
+            finally:
+                app.CONFIG_PATH,app.DEMO=orig
+    def test_pages_offer_choices(self):
+        src=Path(app.__file__).read_text()
+        for tok in ("/setup","setup wizard","Create my KirraNVR admin account",
+                    "Continue with KirraNAS","Use my Linux account",
+                    "Run the setup wizard"):
+            self.assertIn(tok,src)

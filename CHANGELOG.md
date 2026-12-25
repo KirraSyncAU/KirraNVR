@@ -1,4 +1,6 @@
 # Changelog
+## 0.2.7 — 25 Dec 2026
+First-run setup wizard (Rasel): fresh installs land on /setup from the login screen — Continue with KirraNAS (SSO, skips wizard), create your own KirraNVR admin account (pbkdf2-hashed, no KirraNAS/Linux account needed), or use a Linux account. Existing installs: sign in with KirraNAS/Linux first, then /setup creates the own account (a LAN stranger cannot claim admin). Own-account login added; PAM conversation replies now malloc'd (failed Linux login could crash the process).
 ## 0.2.6 — 25 Dec 2026
 IP-change sign-in fix: KirraNAS-managed OIDC settings from the environment now always override the copy persisted in config.json (a stale old-IP issuer in config.json bounced "Continue with KirraNAS" to the dead old address even after KirraNAS repaired the container env), and the OIDC redirect_uri is built from X-Forwarded-Proto/Host behind the KirraNAS HTTPS proxy instead of http://127.0.0.1:8770.
 

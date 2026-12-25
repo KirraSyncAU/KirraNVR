@@ -14,7 +14,7 @@ with brand/model/stream suggestions and one-click add, live view grid
 
 Stdlib only. ffmpeg used for snapshot/stream/record when available.
 """
-import argparse, base64, hashlib, html, ipaddress, json, os, re, secrets
+import argparse, base64, hashlib, hmac, html, ipaddress, json, os, re, secrets
 import shutil, socket, ssl, subprocess, sys, threading, time, urllib.request, urllib.error
 from urllib.parse import urlencode
 from concurrent.futures import ThreadPoolExecutor
@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.6"
+VERSION = "0.2.7"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -376,7 +376,7 @@ def load_config():
     if not isinstance(cfg,dict):
         cfg={"cameras":[], "storage_path":"/srv/kirranvr", "retention_days":14,
              "alerts":{"webhook":"","email":"","on_motion":True,"on_offline":True},
-             "oidc":{}}
+             "oidc":{}, "users":{}, "setup_done":False}
     # KirraNAS-managed OIDC settings come from the environment and must
     # ALWAYS win over the copy persisted in config.json. Rasel 25 Dec
     # 2026: NAS IP changed .174 -> .12, KirraNAS repaired the compose
@@ -388,7 +388,58 @@ def load_config():
         if v: oidc[k]=v
     oidc.setdefault("client_id","kirranas-kirranvr")
     cfg["oidc"]=oidc
+    if not isinstance(cfg.get("users"),dict): cfg["users"]={}
+    cfg.setdefault("setup_done",False)
+    cfg.setdefault("cameras",[])
     return cfg
+
+# ---------------------------------------------------------- first-run setup
+# Rasel 25 Dec 2026: someone who does not use KirraNAS login must be able
+# to create their own KirraNVR user from the login screen / right after
+# installation — an app setup wizard, not a hidden config edit.
+# Choices: Continue with KirraNAS (SSO, when configured — skips wizard),
+# create a KirraNVR admin account (own login, pbkdf2-hashed), or sign in
+# with a Linux account (PAM). Security: creating the first own admin
+# without signing in is only allowed on a fresh install (no cameras, no
+# users, setup not done); on an existing install you must first sign in
+# with KirraNAS/Linux, so a stranger on the LAN cannot claim admin.
+def hash_password(pw, salt=None):
+    salt=salt or secrets.token_hex(16)
+    digest=hashlib.pbkdf2_hmac("sha256",pw.encode(),bytes.fromhex(salt),200_000).hex()
+    return {"salt":salt,"hash":digest}
+def check_password(pw, rec):
+    try: return hmac.compare_digest(hash_password(pw,rec["salt"])["hash"],rec["hash"])
+    except Exception: return False
+def own_user_auth(cfg, username, password):
+    rec=(cfg.get("users") or {}).get(username)
+    if rec and check_password(password,rec):
+        return rec.get("role","admin")
+    return None
+def setup_state(cfg):
+    """{needs_setup, fresh, sso} — needs_setup until an own admin exists
+    or setup was completed/skipped via KirraNAS SSO or Linux sign-in."""
+    users=cfg.get("users") or {}
+    fresh=not users and not cfg.get("cameras") and not cfg.get("setup_done")
+    return {"needs_setup": not users and not cfg.get("setup_done"),
+            "fresh": fresh,
+            "sso": bool((cfg.get("oidc") or {}).get("issuer"))}
+def create_own_admin(cfg, username, password, confirm):
+    username=(username or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]{2,32}",username):
+        return {"ok":False,"error":"Username: 2-32 letters, numbers, . _ or -"}
+    if len(password or "")<8:
+        return {"ok":False,"error":"Password must be at least 8 characters."}
+    if password!=confirm:
+        return {"ok":False,"error":"Passwords do not match — type the same password twice."}
+    if username in (cfg.get("users") or {}):
+        return {"ok":False,"error":"That username already exists — sign in instead."}
+    cfg.setdefault("users",{})[username]={**hash_password(password),"role":"admin"}
+    cfg["setup_done"]=True
+    save_config(cfg)
+    return {"ok":True,"username":username}
+def mark_setup_done(cfg):
+    if not cfg.get("setup_done"):
+        cfg["setup_done"]=True; save_config(cfg)
 
 def public_base(headers):
     """Browser-visible base URL of this app. Behind the KirraNAS HTTPS
@@ -1380,7 +1431,7 @@ button{background:#e8b64c;border:0;font-weight:700}.tag{color:#e8b64c}</style></
 <form method=POST action=/login><h1>📹 KirraNVR</h1><p class=tag>Open source · No limitations · No subscription</p>
 <p>{err}</p><input name=username placeholder=Username required>
 <input name=password type=password placeholder=Password required><button>Login</button>
-<p style=color:#cbbcff;font-size:13px>Use your KirraNAS / Linux account.{oidc}</p></form><script>
+<p style=color:#cbbcff;font-size:13px>Use your KirraNAS / Linux account, or your KirraNVR account.{oidc}{setup}</p></form><script>
 function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
  i.dataset.eye=1;const w=document.createElement('span');
  w.style.cssText='position:relative;display:inline-flex;flex:'+(i.style.flex||'0 1 auto');
@@ -1394,11 +1445,74 @@ new MutationObserver(()=>pwEyes()).observe(document.body,{childList:true,subtree
 document.addEventListener('DOMContentLoaded',()=>pwEyes());pwEyes();
 </script></body></html>"""
 
+SETUP = """<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>KirraNVR setup wizard</title>
+<style>body{font-family:system-ui;background:#17102b;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0;padding:16px;box-sizing:border-box}
+.card{background:#241a45;padding:28px;border-radius:16px;max-width:440px;width:100%;box-sizing:border-box}
+input,button{display:block;margin:10px 0;padding:11px;width:100%;border-radius:8px;box-sizing:border-box}
+button{background:#e8b64c;border:0;font-weight:700;cursor:pointer}.tag{color:#e8b64c}
+.choice{border:1px solid #4a3a7a;border-radius:12px;padding:14px;margin:12px 0}
+.choice h3{margin:0 0 6px}.muted{color:#cbbcff;font-size:13px}a{color:#e8b64c}
+.err{color:#ff9d9d}</style></head><body><div class=card>
+<h1>📹 KirraNVR setup wizard</h1><p class=tag>First time here? Choose how you will sign in.</p>
+<p class=err>{err}</p>{choices}
+<div class=choice><h3>👤 Create my KirraNVR admin account</h3>
+<p class=muted>Your own KirraNVR username/password — no KirraNAS or Linux account needed. This is the app admin; keep the password safe.</p>
+<form method=POST action=/setup><input name=username placeholder="Choose a username" required autocomplete=username>
+<input name=password type=password placeholder="Password (8+ characters)" required autocomplete=new-password>
+<input name=confirm type=password placeholder="Repeat password" required autocomplete=new-password>
+<button>Create admin &amp; open KirraNVR</button></form></div>
+<p class=muted>{note}</p></div><script>
+function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
+ i.dataset.eye=1;const w=document.createElement('span');
+ w.style.cssText='position:relative;display:block';
+ i.parentNode.insertBefore(w,i);w.appendChild(i);i.style.paddingRight='38px';
+ const b=document.createElement('button');b.type='button';b.textContent='👁';b.title='Show/hide password';
+ b.setAttribute('aria-label','Show/hide password');
+ b.style.cssText='position:absolute;right:4px;top:50%;transform:translateY(-50%);margin:0;padding:2px 6px;width:auto;background:transparent;border:0;cursor:pointer;font-size:15px';
+ b.onclick=()=>{i.type=i.type=='password'?'text':'password';b.textContent=i.type=='password'?'👁':'🙈';i.focus();};
+ w.appendChild(b);});}
+pwEyes();
+</script></body></html>"""
+
+def login_page(err=""):
+    cfg=load_config(); st=setup_state(cfg)
+    oidc=('<br><a href="/oidc/login" style=color:#e8b64c>Continue with KirraNAS</a>'
+          if st["sso"] else "")
+    setup=('<br>First time? <a href="/setup" style=color:#e8b64c>Run the setup wizard</a>'
+           ' — create your own KirraNVR account, no KirraNAS login needed.'
+           if st["fresh"] else
+           '<br>Want your own KirraNVR account? Sign in above first, then open '
+           '<a href="/setup" style=color:#e8b64c>/setup</a>.'
+           if st["needs_setup"] else "")
+    return LOGIN.replace("{err}",err).replace("{oidc}",oidc).replace("{setup}",setup)
+
+def setup_page(err=""):
+    cfg=load_config(); st=setup_state(cfg)
+    choices=""
+    if st["sso"]:
+        choices+=('<div class=choice><h3>🏠 Continue with KirraNAS</h3>'
+          '<p class=muted>Recommended on KirraNAS: one login for everything, '
+          'NAS folders visible. Skips this wizard — no separate account.</p>'
+          '<a href="/oidc/login">Continue with KirraNAS →</a></div>')
+    choices+=('<div class=choice><h3>🐧 Use my Linux account</h3>'
+      '<p class=muted>Sign in with a Linux username/password on this machine '
+      '(standalone installs). <a href="/login">Go to login →</a></p></div>')
+    note=("You can also create a KirraNVR account later: sign in first, then open /setup."
+          if not st["fresh"] else
+          "After setup you land in KirraNVR to discover and add cameras.")
+    return SETUP.replace("{err}",err).replace("{choices}",choices).replace("{note}",note)
+
 def pam_auth(username, password):
-    """Host PAM login (same approach as KirraNAS/KirraDisk)."""
+    """Host PAM login (same approach as KirraNAS/KirraDisk).
+    Conversation replies must be malloc'd (calloc/strdup): PAM frees
+    them — Python-owned buffers crash the process (free(): invalid
+    pointer) on a failed login."""
     try:
         import ctypes, ctypes.util
         pam = ctypes.CDLL(ctypes.util.find_library("pam") or "libpam.so.0")
+        libc = ctypes.CDLL("libc.so.6")
+        libc.calloc.restype = ctypes.c_void_p
+        libc.strdup.restype = ctypes.c_void_p
     except OSError:
         return False
     class Msg(ctypes.Structure): _fields_=[("msg_style",ctypes.c_int),("msg",ctypes.c_char_p)]
@@ -1406,20 +1520,26 @@ def pam_auth(username, password):
     class Conv(ctypes.Structure): _fields_=[("conv",ctypes.c_void_p),("appdata",ctypes.c_void_p)]
     pw = password.encode()
     def conv(num, msgs, resp, appdata):
-        arr = (ctypes.POINTER(Resp)*num)()
+        raw = libc.calloc(num, ctypes.sizeof(Resp))
+        if not raw: return 19
+        arr = ctypes.cast(raw, ctypes.POINTER(Resp))
         for i in range(num):
-            r = Resp(); r.resp = ctypes.cast(ctypes.create_string_buffer(pw), ctypes.c_char_p)
-            r.resp_retcode = 0; arr[i] = ctypes.pointer(r)
-        resp[0] = ctypes.cast(arr, ctypes.POINTER(ctypes.POINTER(Resp)))
+            arr[i].resp = ctypes.cast(
+                libc.strdup(pw if msgs[i].contents.msg_style == 1 else b""),
+                ctypes.c_char_p)
+            arr[i].resp_retcode = 0
+        resp[0] = arr
         return 0
     CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.POINTER(Msg)),
-                          ctypes.POINTER(ctypes.POINTER(ctypes.POINTER(Resp))), ctypes.c_void_p)
-    handle = ctypes.c_void_p(); c = Conv(ctypes.cast(CB(conv), ctypes.c_void_p), None)
+                          ctypes.POINTER(ctypes.POINTER(Resp)), ctypes.c_void_p)
+    cb = CB(conv)  # keep alive for the whole PAM call
+    handle = ctypes.c_void_p(); c = Conv(ctypes.cast(cb, ctypes.c_void_p), None)
     if pam.pam_start(b"kirranvr", username.encode(), ctypes.byref(c), ctypes.byref(handle)) != 0:
         return False
-    ok = pam.pam_authenticate(handle, 0) == 0 and pam.pam_acct_mgmt(handle, 0) == 0
-    pam.pam_end(handle, 0)
-    return ok
+    try:
+        return pam.pam_authenticate(handle, 0) == 0 and pam.pam_acct_mgmt(handle, 0) == 0
+    finally:
+        pam.pam_end(handle, 0)
 
 
 def oidc_exchange(cfg, code, redirect_uri):
@@ -1458,10 +1578,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Set-Cookie","kirranvr=; Max-Age=0; Path=/")
             self.send_header("Content-Length","0"); self.end_headers(); return
         if path == "/login":
-            oidc = ""
-            if load_config().get("oidc",{}).get("issuer"):
-                oidc = '<br><a href="/oidc/login" style=color:#e8b64c>Continue with KirraNAS</a>'
-            return self.send_html(LOGIN.replace("{err}","").replace("{oidc}",oidc))
+            # Fresh install: land on the setup wizard first (Rasel 25 Dec:
+            # setup option right after installation / from login screen).
+            if setup_state(load_config())["fresh"] and not DEMO:
+                self.send_response(302); self.send_header("Location","/setup")
+                self.send_header("Content-Length","0"); self.end_headers(); return
+            return self.send_html(login_page())
+        if path == "/setup":
+            cfg=load_config(); st=setup_state(cfg)
+            if not st["needs_setup"] and not self.session():
+                self.send_response(302); self.send_header("Location","/login")
+                self.send_header("Content-Length","0"); self.end_headers(); return
+            if not st["fresh"] and not self.session():
+                return self.send_html(login_page(
+                    "This KirraNVR already has cameras/settings. Sign in with "
+                    "KirraNAS or your Linux account first, then open /setup to "
+                    "create a KirraNVR account."),401)
+            return self.send_html(setup_page())
         if path == "/oidc/login":
             cfg = load_config()["oidc"]
             if not cfg.get("issuer"): return self.send_json({"error":"OIDC not configured"},404)
@@ -1475,15 +1608,16 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config()["oidc"]; q = parse_qs(urlparse(self.path).query)
             code, state = q.get("code",[""])[0], q.get("state",[""])[0]
             if not cfg.get("issuer") or not code or SESSIONS.pop("oidc:"+state,None) is None:
-                return self.send_html(LOGIN.replace("{err}","KirraNAS sign-in failed — try again.").replace("{oidc}",""),401)
+                return self.send_html(login_page("KirraNAS sign-in failed — try again."),401)
             try:
                 info = oidc_exchange(cfg, code, public_base(self.headers)+"/oidc/callback")
             except Exception:
-                return self.send_html(LOGIN.replace("{err}","KirraNAS sign-in failed — check issuer/CA.").replace("{oidc}",""),401)
+                return self.send_html(login_page("KirraNAS sign-in failed — check issuer/CA."),401)
             user = info.get("preferred_username") or info.get("sub") or "kirranas-user"
             role = "admin" if "admin" in (info.get("groups") or []) else "user"
             token = secrets.token_urlsafe(32)
             SESSIONS[token] = {"username":user,"role":role,"source":"kirranas-oidc"}
+            mark_setup_done(load_config())  # SSO chosen: wizard skipped
             self.send_response(302); self.send_header("Location","/")
             self.send_header("Set-Cookie",f"kirranvr={token}; HttpOnly; Path=/; SameSite=Lax")
             self.send_header("Content-Length","0"); self.end_headers(); return
@@ -1497,7 +1631,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"user":self.session().get("username"),
                 "cameras":[public_camera(c) for c in cfg["cameras"]],
                 "storage_path":cfg["storage_path"],"retention_days":cfg["retention_days"],
-                "alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2}),"brands":[p["brand"] for p in PROFILES],"version":VERSION,"demo":DEMO})
+                "setup":setup_state(cfg),"alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2}),"brands":[p["brand"] for p in PROFILES],"version":VERSION,"demo":DEMO})
         if path == "/api/browse":
             q=parse_qs(urlparse(self.path).query)
             return self.send_json(browse_dirs(q.get("path",[""])[0]))
@@ -1619,14 +1753,38 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         length = int(self.headers.get("Content-Length",0))
         raw = self.rfile.read(length)
+        if path == "/setup":
+            cfg=load_config(); st=setup_state(cfg)
+            if not st["needs_setup"] and not self.session():
+                return self.send_html(login_page("Setup is already done — please sign in."),409)
+            if not st["fresh"] and not self.session():
+                return self.send_html(login_page(
+                    "Sign in with KirraNAS or your Linux account first, then "
+                    "open /setup to create a KirraNVR account."),401)
+            form = {k:v[0] for k,v in parse_qs(raw.decode()).items()}
+            r = create_own_admin(cfg, form.get("username",""),
+                                 form.get("password",""), form.get("confirm",""))
+            if not r["ok"]:
+                return self.send_html(setup_page(r["error"]),400)
+            token = secrets.token_urlsafe(24)
+            SESSIONS[token] = {"username":r["username"],"role":"admin","source":"kirranvr-setup"}
+            self.send_response(302); self.send_header("Location","/")
+            self.send_header("Set-Cookie",f"kirranvr={token}; HttpOnly; Path=/; SameSite=Lax")
+            self.send_header("Content-Length","0"); self.end_headers(); return
         if path == "/login":
             form = {k:v[0] for k,v in parse_qs(raw.decode()).items()}
             user, pw = form.get("username",""), form.get("password","")
-            ok = (DEMO and user=="demo" and pw=="demo") or (not DEMO and pam_auth(user,pw))
+            cfg = load_config()
+            role = own_user_auth(cfg,user,pw)
+            ok = (DEMO and user=="demo" and pw=="demo") or bool(role) or \
+                 (not DEMO and user not in (cfg.get("users") or {})
+                  and pam_auth(user,pw))
             if not ok:
-                return self.send_html(LOGIN.replace("{err}","Login failed — check username/password.").replace("{oidc}",""),401)
+                return self.send_html(login_page("Login failed — check username/password."),401)
+            if not role: mark_setup_done(cfg)  # Linux sign-in chosen
             token = secrets.token_urlsafe(24)
-            SESSIONS[token] = {"username":user,"role":"admin"}
+            SESSIONS[token] = {"username":user,"role":role or "admin",
+                              "source":"kirranvr" if role else "linux"}
             self.send_response(302); self.send_header("Location","/")
             self.send_header("Set-Cookie",f"kirranvr={token}; HttpOnly; Path=/; SameSite=Lax")
             self.send_header("Content-Length","0"); self.end_headers(); return

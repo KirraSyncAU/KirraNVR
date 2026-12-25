@@ -12,6 +12,22 @@ KirraNVR finds your cameras for you and suggests exactly how to add them.
 ![KirraNVR discover wizard](docs/screenshot-discover.svg)
 ![KirraNVR playback timeline](docs/screenshot-playback.svg)
 
+## First-run setup wizard
+
+Open KirraNVR after installing: a fresh install lands on the **setup
+wizard** (`/setup`, also linked from the login screen). Choose how to
+sign in:
+
+- **🏠 Continue with KirraNAS** — SSO, one login for everything (only
+  shown when KirraNAS configured it; skips the wizard).
+- **👤 Create my KirraNVR admin account** — your own KirraNVR
+  username/password, no KirraNAS or Linux account needed.
+- **🐧 Use my Linux account** — standalone installs, PAM login.
+
+Already have cameras/settings and want your own account? Sign in with
+KirraNAS/Linux first, then open `/setup` — this stops a stranger on the
+LAN claiming admin on an existing install.
+
 ## Features (phase 1)
 
 - **🔍 Auto-discovery** — ONVIF WS-Discovery, mDNS and network scan find
