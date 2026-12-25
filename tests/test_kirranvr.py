@@ -493,3 +493,79 @@ class CameraIdentityRefreshTests(unittest.TestCase):
                       "applyIp(this", "/api/cameras/refresh",
                       "same serial/MAC"):
             self.assertIn(token, app.PAGE)
+
+class OtherNvrTests(unittest.TestCase):
+    def setUp(self):
+        app.DEMO = True
+        app._DEMO_CFG = {"cameras":[],"nvrs":[],"storage_path":"/tmp/nvr",
+            "retention_days":14,"alerts":{},"oidc":{}}
+    def _dahua(self, **kw):
+        d = {"action":"add","brand_id":"dahua","name":"Parents house",
+             "host":"192.168.1.108","channels":4,"username":"admin",
+             "password":"secret","serial":"TESTSERIAL1234"}
+        d.update(kw); return d
+    def test_dahua_channels_become_cameras(self):
+        r = app.nvr_action(self._dahua())
+        self.assertTrue(r["ok"], r)
+        cfg = app.load_config()
+        self.assertEqual(len(cfg["nvrs"]), 1)
+        self.assertEqual(len(cfg["cameras"]), 4)
+        urls = [c["main_rtsp"] for c in cfg["cameras"]]
+        self.assertIn("rtsp://192.168.1.108:554/cam/realmonitor?channel=1&subtype=0", urls)
+        self.assertIn("rtsp://192.168.1.108:554/cam/realmonitor?channel=4&subtype=0", urls)
+        self.assertIn("subtype=1", cfg["cameras"][0]["sub_rtsp"])
+        self.assertEqual(cfg["cameras"][0]["snapshot_url"],
+                         "http://192.168.1.108/cgi-bin/snapshot.cgi?channel=1")
+        self.assertTrue(all(c["source_nvr"] for c in cfg["cameras"]))
+        self.assertTrue(all(c["record_mode"]=="always" for c in cfg["cameras"]))
+    def test_serial_and_password_never_public(self):
+        r = app.nvr_action(self._dahua())
+        pub = r["nvr"]
+        self.assertNotIn("password", pub); self.assertNotIn("serial", pub)
+        self.assertEqual(pub["serial_masked"], "••••1234")
+        self.assertNotIn("TESTSERIAL1234", str(pub))
+        self.assertNotIn("secret", str(r["cameras"]))
+    def test_duplicate_and_validation(self):
+        self.assertTrue(app.nvr_action(self._dahua())["ok"])
+        self.assertFalse(app.nvr_action(self._dahua())["ok"])
+        bad = app.nvr_action(self._dahua(name="X", host="not a host!"))
+        self.assertFalse(bad["ok"]); self.assertIn("QR/serial", bad["error"])
+        bad2 = app.nvr_action(self._dahua(name="Y", host="10.0.0.2", channels=99))
+        self.assertFalse(bad2["ok"])
+    def test_hikvision_and_custom_port(self):
+        r = app.nvr_action({"action":"add","brand_id":"hikvision","name":"Shop",
+            "host":"shop.ddns.net","port":8554,"channels":2,
+            "username":"admin","password":"x","record_mode":"off"})
+        self.assertTrue(r["ok"], r)
+        cfg = app.load_config()
+        self.assertIn("rtsp://shop.ddns.net:8554/Streaming/Channels/101",
+                      cfg["cameras"][0]["main_rtsp"])
+        self.assertIn("Streaming/Channels/202", cfg["cameras"][1]["sub_rtsp"])
+        self.assertTrue(all(c["record_mode"]=="off" for c in cfg["cameras"]))
+    def test_record_all_and_delete_keeps_nothing_dangling(self):
+        r = app.nvr_action(self._dahua(record_mode="off"))
+        nid = r["nvr"]["id"]
+        r2 = app.nvr_action({"action":"record_all","id":nid,"record_mode":"always"})
+        self.assertTrue(r2["ok"])
+        self.assertTrue(all(c["record_mode"]=="always"
+                            for c in app.load_config()["cameras"]))
+        r3 = app.nvr_action({"action":"delete","id":nid})
+        self.assertTrue(r3["ok"])
+        cfg = app.load_config()
+        self.assertEqual(cfg["nvrs"], []); self.assertEqual(cfg["cameras"], [])
+    def test_test_action_demo_and_unreachable_message(self):
+        r = app.nvr_action(self._dahua(action="test"))
+        self.assertTrue(r["ok"], r); self.assertIn("channel 1 works", r["message"])
+        app.DEMO = False
+        orig = app._tcp_open
+        self.addCleanup(lambda: setattr(app, "_tcp_open", orig))
+        app._tcp_open = lambda *a, **k: False
+        r2 = app.nvr_action(self._dahua(action="test"))
+        self.assertFalse(r2["ok"])
+        self.assertIn("QR/serial alone cannot stream", r2["error"])
+        self.assertIn("VPN/Tailscale", r2["error"])
+    def test_nvr_ui_present(self):
+        for token in ("🗄️ Other NVRs", "pane-nvrs", "nvrBrand", "testNvr(this)",
+                      "addNvr(this)", "/api/nvrs", "About the QR code",
+                      "renderNvrs()", "channel_cameras"):
+            self.assertIn(token, app.PAGE)

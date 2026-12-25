@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.8"
+VERSION = "0.2.9"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -102,6 +102,194 @@ def rtsp_url(template, host, username="", password="", channel=1):
 
 def mask_url(url):
     return re.sub(r"(rtsp://[^:/@]+):[^@]*@", r"\1:•••@", url or "")
+
+# ------------------------------------------------------- other-brand NVRs
+# Rasel 26 Dec 2026: a Dahua NVR at his parents' house should be viewable
+# and recordable in KirraNVR, in its own section. Each channel of the
+# other NVR becomes an ordinary KirraNVR camera (live grid, recording,
+# retention, playback all reuse the existing machinery). A device QR /
+# serial alone cannot stream video — the NVR must be reachable from
+# KirraNAS (same LAN, VPN/Tailscale, or a forwarded RTSP port) with
+# RTSP enabled; no vendor cloud/P2P bypass is attempted.
+NVR_PROFILES = [
+ {"id":"dahua","brand":"Dahua / Amcrest NVR",
+  "main":"rtsp://{host}:554/cam/realmonitor?channel={ch}&subtype=0",
+  "sub":"rtsp://{host}:554/cam/realmonitor?channel={ch}&subtype=1",
+  "snapshot":"http://{host}/cgi-bin/snapshot.cgi?channel={ch}",
+  "note":"Dahua/Amcrest: enable RTSP on the NVR; use its local admin/viewer user. The QR/serial identifies the box for the vendor app — KirraNVR still needs a reachable host (LAN, VPN/Tailscale, or forwarded RTSP 554)."},
+ {"id":"hikvision","brand":"Hikvision NVR",
+  "main":"rtsp://{host}:554/Streaming/Channels/{ch}01",
+  "sub":"rtsp://{host}:554/Streaming/Channels/{ch}02",
+  "snapshot":"http://{host}/ISAPI/Streaming/channels/{ch}01/picture",
+  "note":"Hikvision: enable RTSP/ONVIF on the NVR; channel 1 main is …/101, sub is …/102."},
+ {"id":"reolink","brand":"Reolink NVR",
+  "main":"rtsp://{host}:554/h264Preview_{ch:02d}_main",
+  "sub":"rtsp://{host}:554/h264Preview_{ch:02d}_sub",
+  "snapshot":"",
+  "note":"Reolink: enable RTSP in the NVR network/port settings first."},
+ {"id":"uniview","brand":"Uniview NVR",
+  "main":"rtsp://{host}:554/unicast/c{ch}/s0/live",
+  "sub":"rtsp://{host}:554/unicast/c{ch}/s1/live",
+  "snapshot":"",
+  "note":"Uniview channel streams: /unicast/c<channel>/s0/live (main), s1 (sub)."},
+ {"id":"generic","brand":"Generic ONVIF / RTSP NVR",
+  "main":"rtsp://{host}:554/stream{ch}",
+  "sub":"rtsp://{host}:554/stream{ch}",
+  "snapshot":"",
+  "note":"Generic: if /stream<channel> fails, paste your NVR's channel URL pattern with {ch} for the channel number."},
+]
+def nvr_profile(pid):
+    return next((p for p in NVR_PROFILES if p["id"]==pid), NVR_PROFILES[0])
+
+def _nvr_url(template, host, port, channel):
+    url = template.format(host=host, ch=channel)
+    if port and int(port) != 554:
+        url = url.replace(":554/", f":{int(port)}/", 1)
+    return url
+
+def validate_nvr(data):
+    """Validate an other-brand NVR device dict -> (device, error)."""
+    name = (data.get("name") or "").strip()[:60]
+    host = (data.get("host") or "").strip()
+    # Accept a pasted rtsp://host:port/... or http://host/ by extracting host.
+    m = re.match(r"^[a-z]+://(?:[^@/]+@)?([^:/\s]+)(?::(\d+))?", host, re.I)
+    if m:
+        host = m.group(1)
+        if m.group(2) and not data.get("port"): data = {**data, "port": m.group(2)}
+    if not name: return None, "Give the NVR a name, e.g. Parents house"
+    if not host or not re.fullmatch(r"[A-Za-z0-9._\-]+|\[[0-9A-Fa-f:]+\]", host):
+        return None, ("Host must be the NVR's IP or DDNS name reachable from "
+                      "KirraNAS (no spaces). A QR/serial alone cannot stream — "
+                      "use LAN, VPN/Tailscale, or a forwarded RTSP port.")
+    try: port = int(data.get("port") or 554)
+    except (TypeError, ValueError): port = 554
+    if not 1 <= port <= 65535: return None, "RTSP port must be 1-65535 (usually 554)"
+    try: web_port = int(data.get("web_port") or 80)
+    except (TypeError, ValueError): web_port = 80
+    if not 1 <= web_port <= 65535: return None, "Web port must be 1-65535 (usually 80)"
+    try: channels = int(data.get("channels") or 4)
+    except (TypeError, ValueError): channels = 4
+    if not 1 <= channels <= 64: return None, "Channels must be 1-64"
+    prof = nvr_profile((data.get("brand_id") or "dahua").strip())
+    template = (data.get("template") or "").strip()
+    if template and ("{ch}" not in template or not template.startswith(("rtsp://","rtsps://"))):
+        return None, "Custom channel URL must be rtsp://… with {ch} for the channel number"
+    device = {"id": data.get("id") or secrets.token_hex(4), "name": name,
+              "brand_id": prof["id"], "brand": prof["brand"], "host": host,
+              "port": port, "web_port": web_port, "channels": channels,
+              "username": (data.get("username") or "").strip(),
+              "password": data.get("password") or "",
+              # Serial from the device QR/label: stored only in the private
+              # config (0600), shown masked, never published.
+              "serial": (data.get("serial") or "").strip()[:64],
+              "template": template}
+    return device, None
+
+def nvr_channel_camera(device, channel, record_mode="always",
+                       retention_days=14, record_quality="original"):
+    prof = nvr_profile(device["brand_id"])
+    main_t = device.get("template") or prof["main"]
+    snap = ""
+    if prof["snapshot"]:
+        snap = prof["snapshot"].format(host=device["host"], ch=channel)
+        if device.get("web_port") and int(device["web_port"]) != 80:
+            snap = snap.replace(f"http://{device['host']}/",
+                                f"http://{device['host']}:{int(device['web_port'])}/", 1)
+    return {"name": f"{device['name']} ch {channel}", "brand": device["brand"],
+            "ip": device["host"], "username": device.get("username",""),
+            "password": device.get("password",""),
+            "main_rtsp": _nvr_url(main_t, device["host"], device["port"], channel),
+            "sub_rtsp": _nvr_url(prof["sub"], device["host"], device["port"], channel),
+            "snapshot_url": snap, "record_mode": record_mode,
+            "retention_days": retention_days, "record_quality": record_quality,
+            "source_nvr": device["id"], "nvr_name": device["name"],
+            "channel": channel}
+
+def public_nvr(device, cfg=None):
+    cfg = cfg or load_config()
+    chans = [c for c in cfg.get("cameras",[]) if c.get("source_nvr")==device["id"]]
+    serial = device.get("serial","")
+    return {"id": device["id"], "name": device["name"], "brand": device["brand"],
+            "brand_id": device["brand_id"], "host": device["host"],
+            "port": device["port"], "web_port": device.get("web_port",80),
+            "channels": device["channels"], "username": device.get("username",""),
+            "serial_masked": ("••••"+serial[-4:]) if len(serial) > 4 else ("••••" if serial else ""),
+            "note": nvr_profile(device["brand_id"])["note"],
+            "channel_cameras": [{"id": c["id"], "name": c["name"],
+                                 "channel": c.get("channel"),
+                                 "recording": c["id"] in RECORDERS and RECORDERS[c["id"]].poll() is None}
+                                for c in sorted(chans, key=lambda c: c.get("channel") or 0)]}
+
+def nvr_action(data):
+    act = data.get("action","")
+    if act == "test":
+        device, err = validate_nvr(data)
+        if err: return {"ok":False,"error":err}
+        cam = nvr_channel_camera(device, 1)
+        if not DEMO and not _tcp_open(device["host"], device["port"], 2.5):
+            return {"ok":False,"error":(
+                f"Cannot reach {device['host']}:{device['port']} from KirraNAS. "
+                "The QR/serial alone cannot stream video — the NVR must be "
+                "reachable here: same LAN, VPN/Tailscale to that house, or "
+                "RTSP port 554 forwarded on its router (prefer VPN). "
+                "Also enable RTSP on the NVR itself.")}
+        r = test_stream(cam["main_rtsp"], cam["username"], cam["password"],
+                        cam["sub_rtsp"], cam["snapshot_url"], cam["name"])
+        if r.get("ok"):
+            r["message"] = (f"✅ {device['name']} channel 1 works — "
+                            f"{device['channels']} channel(s) will be added.")
+        return r
+    cfg = load_config()
+    if act == "add":
+        device, err = validate_nvr(data)
+        if err: return {"ok":False,"error":err}
+        if any(d["host"]==device["host"] and d["brand_id"]==device["brand_id"]
+               for d in cfg.get("nvrs",[])):
+            return {"ok":False,"error":"That NVR (same host + brand) is already added"}
+        mode = data.get("record_mode","always")
+        if mode not in ("always","schedule","off"): mode = "always"
+        try: retention = max(1, min(365, int(data.get("retention_days",
+                                                        cfg.get("retention_days",14)))))
+        except (TypeError,ValueError): retention = 14
+        existing = {c["main_rtsp"] for c in cfg["cameras"]}
+        added = []
+        for ch in range(1, device["channels"]+1):
+            raw = nvr_channel_camera(device, ch, mode, retention,
+                                     data.get("record_quality","original"))
+            if raw["main_rtsp"] in existing: continue
+            cam, err = validate_camera(raw)
+            if err: return {"ok":False,"error":err}
+            cfg["cameras"].append(cam); added.append(cam)
+        cfg.setdefault("nvrs",[]).append(device); save_config(cfg)
+        return {"ok":True,
+                "message":(f"🗄️ {device['name']} ({device['brand']}) added — "
+                           f"{len(added)} channel camera(s) now in Live, "
+                           f"{'recording' if mode!='off' else 'view only (recording off)'}."),
+                "nvr": public_nvr(device, cfg),
+                "cameras": [public_camera(c) for c in added]}
+    if act == "record_all":
+        device = next((d for d in cfg.get("nvrs",[]) if d["id"]==data.get("id")), None)
+        if not device: return {"ok":False,"error":"NVR not found"}
+        mode = data.get("record_mode","always")
+        if mode not in ("always","off"): mode = "always"
+        n = 0
+        for c in cfg["cameras"]:
+            if c.get("source_nvr")==device["id"]:
+                c["record_mode"] = mode; n += 1
+                if mode=="off": stop_recording(c["id"])
+        save_config(cfg)
+        return {"ok":True,"message":f"{device['name']}: recording {'on' if mode=='always' else 'off'} for {n} channel(s)."}
+    if act == "delete":
+        device = next((d for d in cfg.get("nvrs",[]) if d["id"]==data.get("id")), None)
+        if not device: return {"ok":False,"error":"NVR not found"}
+        for c in [c for c in cfg["cameras"] if c.get("source_nvr")==device["id"]]:
+            stop_recording(c["id"])
+        cfg["cameras"] = [c for c in cfg["cameras"]
+                          if c.get("source_nvr")!=device["id"]]
+        cfg["nvrs"] = [d for d in cfg.get("nvrs",[]) if d["id"]!=device["id"]]
+        save_config(cfg)
+        return {"ok":True,"message":f"{device['name']} removed (recordings kept)"}
+    return {"ok":False,"error":"Unknown action"}
 
 def suggest(found):
     """Rank adding suggestions for a discovered device dict.
@@ -534,6 +722,18 @@ def refresh_camera(cam_id, apply_ip=""):
                 "message": f"✅ {cam['name']} is online at {camera_ip(cam)} (demo)",
                 "camera": public_camera(cam)}
     old_ip = camera_ip(cam)
+    if cam.get("source_nvr"):
+        # Channel of another brand's NVR (often remote/DDNS): probe only,
+        # never scan the LAN or rewrite its host.
+        probe = probe_camera(cam)
+        if probe["online"]:
+            return {"ok": True, "online": True, "ip": old_ip,
+                    "message": f"✅ {cam['name']} is online via {cam.get('nvr_name','its NVR')} ({old_ip})",
+                    "camera": public_camera(cam)}
+        return {"ok": False, "online": False,
+                "error": (f"⚠️ {cam['name']} not answering via {cam.get('nvr_name','its NVR')} "
+                          f"at {old_ip}. Check that NVR is on, RTSP is enabled, and "
+                          "the VPN/port-forward to that house is up.")}
     if apply_ip:
         probe = probe_camera(cam, apply_ip)
         if not probe["online"]:
@@ -671,7 +871,7 @@ def load_config():
         try: cfg=json.loads(CONFIG_PATH.read_text())
         except Exception: cfg=None
     if not isinstance(cfg,dict):
-        cfg={"cameras":[], "storage_path":"/srv/kirranvr", "retention_days":14,
+        cfg={"cameras":[], "nvrs":[], "storage_path":"/srv/kirranvr", "retention_days":14,
              "alerts":{"webhook":"","email":"","on_motion":True,"on_offline":True},
              "oidc":{}, "users":{}, "setup_done":False}
     # KirraNAS-managed OIDC settings come from the environment and must
@@ -688,6 +888,7 @@ def load_config():
     if not isinstance(cfg.get("users"),dict): cfg["users"]={}
     cfg.setdefault("setup_done",False)
     cfg.setdefault("cameras",[])
+    if not isinstance(cfg.get("nvrs"),list): cfg["nvrs"]=[]
     return cfg
 
 # ---------------------------------------------------------- first-run setup
@@ -805,6 +1006,8 @@ def validate_camera(data):
                       "vehicle": bool(data.get("detect_vehicle", False)),
                       "zones": data.get("zones",[])},
            "identity": data.get("identity") if isinstance(data.get("identity"), dict) else {},
+           "source_nvr": data.get("source_nvr",""), "nvr_name": data.get("nvr_name",""),
+           "channel": data.get("channel") if isinstance(data.get("channel"), int) else None,
            "enabled": data.get("enabled", True)}
     return cam, None
 
@@ -1382,6 +1585,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <header><b>📹 KirraNVR</b><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
+<button data-tab=nvrs>🗄️ Other NVRs</button>
 <button data-tab=playback>🎞️ Playback</button><button data-tab=alerts>🔔 Alerts</button>
 <button data-tab=settings>⚙️ Settings</button></nav>
 <span style=flex:1></span><span class=muted id=who></span><a href=/logout style=color:#e8b64c>Logout</a></header>
@@ -1408,6 +1612,36 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <input id=mUser placeholder=Username size=14><input id=mPass type=password placeholder=Password size=14>
 <button onclick=manualAdd()>Add</button><button class=ghost onclick=testManual()>Test stream</button></div>
 <div id=manualMsg class=muted></div></details></div></section>
+
+<section class=tabpane id=pane-nvrs>
+<div class=card><h2 style=margin-top:0>🗄️ Other NVRs — Dahua, Hikvision &amp; more</h2>
+<p class=muted>Already have an NVR from another brand (e.g. a Dahua at your parents' house)?
+Add it here once: every channel becomes a KirraNVR camera you can <b>view live, record and
+play back</b> alongside your direct cameras. Nothing is changed on that NVR.</p>
+<p class=muted>📱 <b>About the QR code:</b> the QR/serial on the label identifies the box for the
+vendor's phone app — it cannot stream video by itself, and KirraNVR does not use the vendor
+cloud. The NVR must be <b>reachable from KirraNAS</b>: same network, a VPN/Tailscale link to
+that house (recommended), or its RTSP port (554) forwarded on that router. Enable RTSP on
+the NVR and use its local username/password. You may note the serial below for your own
+records — it is stored privately on this NAS and shown masked.</p>
+<div class=row><label>Brand</label><select id=nvrBrand onchange=nvrNote()></select>
+<label>Name</label><input id=nvrName placeholder="e.g. Parents house" size=18>
+<label>Host / IP / DDNS</label><input id=nvrHost placeholder="192.168.1.108 or name.ddns.net" size=24></div>
+<div class=row><label>RTSP port</label><input id=nvrPort type=number value=554 style=width:80px>
+<label>Web port</label><input id=nvrWebPort type=number value=80 style=width:80px>
+<label>Channels</label><input id=nvrChannels type=number value=4 min=1 max=64 style=width:70px>
+<label>Username</label><input id=nvrUser placeholder="admin" size=14>
+<label>Password</label><input id=nvrPass type=password size=14></div>
+<div class=row><label>Serial (optional, from QR/label)</label><input id=nvrSerial size=20 autocomplete=off>
+<label>Record channels</label><select id=nvrRecord>
+<option value=always>🔴 Record always</option><option value=off>👁️ View only</option></select>
+<button class=ghost onclick=testNvr(this)>🔍 Test connection</button>
+<button onclick=addNvr(this)>➕ Add this NVR</button></div>
+<details><summary class=muted>Advanced: custom channel URL pattern</summary>
+<div class=row><input id=nvrTemplate size=52 placeholder="rtsp://{host}:554/cam/realmonitor?channel={ch}&amp;subtype=0">
+<span class=muted>{ch} = channel number. Leave blank for the brand default.</span></div></details>
+<div class=muted id=nvrBrandNote></div><div id=nvrMsg class=muted></div></div>
+<div id=nvrList></div></section>
 
 <section class=tabpane id=pane-playback>
 <div class=card><h2 style=margin-top:0>🎞️ Playback</h2>
@@ -1465,7 +1699,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 Open source · No limitations · No subscription. Only record cameras you own or may monitor.
 Put cameras on a separate VLAN with no internet where possible.</p></div></section>
 </main><script>
-const $=s=>document.querySelector(s);let cams=[],foundDevs=[];
+const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[];
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 /* In-app status: floating toast + dialog — never browser alert/confirm/prompt popups. */
@@ -1526,13 +1760,50 @@ async function ptz(id,d){const r=await api('/api/ptz',{id,direction:d});notify(r
 const QUALITIES={original:{label:'Original copy (best quality)',estimate:'~15–25 GB/day per 1080p camera',help:'Camera stream copied as-is, no recompression, almost no CPU. Best evidence quality, biggest files. Default.'},h265:{label:'H.265 compressed (save space)',estimate:'~6–14 GB/day per camera',help:'Full resolution H.265 (CRF 28, max 1.5 Mbps). Much smaller, near-original detail. Uses NAS CPU; some older browsers/players cannot play H.265.'},web720:{label:'Web 720p (smallest, plays everywhere)',estimate:'~3–7 GB/day per camera',help:'720p H.264 (CRF 26, max 0.8 Mbps), web-embed quality, smallest files, plays in every browser. Less detail for faces/plates.'}};
 function qualHelp(id){const el=document.getElementById('qualhelp-'+id),sel=document.getElementById('qual-'+id);
  if(el&&sel){const v=QUALITIES[sel.value];el.textContent='🎞️ '+v.label+': '+v.help+' Storage estimate: '+v.estimate+' (≈'+Math.round(parseFloat(v.estimate.split('–')[1])*14)+' GB for 14 days, one camera, always recording).';}}
-async function load(){const s=await api('/api/state');cams=s.cameras;$('#who').textContent=s.user||'';
+function nvrForm(){return {brand_id:$('#nvrBrand').value,name:$('#nvrName').value,
+ host:$('#nvrHost').value,port:$('#nvrPort').value,web_port:$('#nvrWebPort').value,
+ channels:$('#nvrChannels').value,username:$('#nvrUser').value,password:$('#nvrPass').value,
+ serial:$('#nvrSerial').value,template:$('#nvrTemplate').value,
+ record_mode:$('#nvrRecord').value};}
+function nvrNote(){const b=nvrBrands.find(x=>x.id==$('#nvrBrand').value);
+ $('#nvrBrandNote').textContent=b?('ℹ️ '+b.note):'';}
+async function testNvr(btn){btn.disabled=true;btn.textContent='🔍 Testing…';
+ $('#nvrMsg').textContent='Contacting the NVR and checking channel 1…';
+ const r=await api('/api/nvrs',{action:'test',...nvrForm()});
+ btn.disabled=false;btn.textContent='🔍 Test connection';showPreview($('#nvrMsg'),r);}
+async function addNvr(btn){btn.disabled=true;btn.textContent='➕ Adding…';
+ const r=await api('/api/nvrs',{action:'add',...nvrForm()});
+ btn.disabled=false;btn.textContent='➕ Add this NVR';notify(r);
+ if(r.ok){$('#nvrPass').value='';$('#nvrSerial').value='';load();}}
+async function delNvr(id,name){if(await confirmDlg('Remove '+name+' and its channel cameras? Recordings are kept.','Remove NVR')){
+ const r=await api('/api/nvrs',{action:'delete',id});notify(r);load();}}
+async function nvrRecord(id,mode){const r=await api('/api/nvrs',{action:'record_all',id,record_mode:mode});notify(r);load();}
+function renderNvrs(){
+ const sel=$('#nvrBrand'),cur=sel.value;
+ sel.innerHTML=nvrBrands.map(b=>`<option value="${b.id}">${esc(b.brand)}</option>`).join('');
+ if([...sel.options].some(o=>o.value==cur))sel.value=cur;nvrNote();
+ $('#nvrList').innerHTML=nvrs.length?nvrs.map(d=>`<div class=card>
+  <div class=row><b>🗄️ ${esc(d.name)}</b><span class=muted>${esc(d.brand)} · ${esc(d.host)}:${d.port}
+  · ${d.channels} channel(s)${d.serial_masked?' · S/N '+esc(d.serial_masked):''}</span>
+  <span style=flex:1></span>
+  <button class=ghost onclick="nvrRecord('${d.id}','always')">🔴 Record all</button>
+  <button class=ghost onclick="nvrRecord('${d.id}','off')">👁️ View only</button>
+  <button class=danger onclick="delNvr('${d.id}','${esc(d.name)}')">Remove</button></div>
+  <div class=muted>${esc(d.note)}</div>
+  <div class="grid c4" style="margin-top:10px">${d.channel_cameras.map(c=>`<div>
+   <img class=thumb src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt="">
+   <div class=row><b>${esc(c.name)}</b><span class=muted>${c.recording?'🔴 recording':'⚪ not recording'}</span>
+   <a href="/api/cameras/${c.id}/live" target=_blank><button class=ghost>▶ Live</button></a></div></div>`).join('')
+   ||'<p class=muted>No channel cameras (removed individually?). Remove and re-add this NVR to restore them.</p>'}</div></div>`).join('')
+  :'<div class=card class=muted>No other NVRs yet — add your Dahua/Hikvision above. 👆</div>';}
+async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
+ $('#who').textContent=s.user||'';renderNvrs();
  $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;
  $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
  const cols=(s.layout&&s.layout.cols)||2;$('#cols').value=cols;
  $('#live').className='grid c'+cols;
  $('#live').innerHTML=cams.length?cams.map(c=>`<div class="card cam" draggable=true data-id="${c.id}">
-  <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span></div>
+  <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${c.source_nvr?'🗄️ '+esc(c.nvr_name)+' · ':''}${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span></div>
   <div class=muted>${identLine(c)}</div><div class=muted id=cammsg-${c.id}></div>
   ${c.record_health&&c.record_health.state=='error'?`<div class=health-err>⚠️ Recording problem: ${esc(c.record_health.last_error)}${c.record_health.retry_in_s?' (retrying automatically)':''}</div>`:''}
   <img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt="">
@@ -1965,7 +2236,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"user":self.session().get("username"),
                 "cameras":[public_camera(c) for c in cfg["cameras"]],
                 "storage_path":cfg["storage_path"],"retention_days":cfg["retention_days"],
-                "setup":setup_state(cfg),"alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2}),"brands":[p["brand"] for p in PROFILES],"version":VERSION,"demo":DEMO})
+                "setup":setup_state(cfg),"alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2}),"brands":[p["brand"] for p in PROFILES],
+                "nvrs":[public_nvr(d,cfg) for d in cfg.get("nvrs",[])],
+                "nvr_brands":[{"id":p["id"],"brand":p["brand"],"note":p["note"]} for p in NVR_PROFILES],
+                "version":VERSION,"demo":DEMO})
         if path == "/api/browse":
             q=parse_qs(urlparse(self.path).query)
             return self.send_json(browse_dirs(q.get("path",[""])[0]))
@@ -2130,6 +2404,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/test":
             return self.send_json(test_stream(data.get("url",""),data.get("username",""),data.get("password",""),data.get("sub_rtsp",""),data.get("snapshot_url",""),data.get("name","Camera")))
         if path == "/api/cameras": return self.send_json(camera_action(data))
+        if path == "/api/nvrs": return self.send_json(nvr_action(data))
         if path == "/api/cameras/refresh": return self.send_json(refresh_cameras(data))
         if path == "/api/layout": return self.send_json(save_layout(data.get("order",[]),data.get("cols",2)))
         if path == "/api/ptz": return self.send_json(ptz_action(data.get("id",""),data.get("direction","")))
@@ -2201,7 +2476,8 @@ def scheduler_loop():
                     stop_recording(cam["id"])
                 # Lost camera (recorder failing): scan for its identity
                 # at a new IP at most every 10 minutes, in its own thread.
-                if (not DEMO and cam.get("enabled", True) and should_record(cam)
+                if (not DEMO and not cam.get("source_nvr")
+                        and cam.get("enabled", True) and should_record(cam)
                         and record_health(cam).get("state") == "error"
                         and time.time() - _AUTO_REFRESH.get(cam["id"], 0) > 600):
                     _AUTO_REFRESH[cam["id"]] = time.time()
