@@ -1,4 +1,7 @@
 # Changelog
+## 0.2.6 — 25 Dec 2026
+IP-change sign-in fix: KirraNAS-managed OIDC settings from the environment now always override the copy persisted in config.json (a stale old-IP issuer in config.json bounced "Continue with KirraNAS" to the dead old address even after KirraNAS repaired the container env), and the OIDC redirect_uri is built from X-Forwarded-Proto/Host behind the KirraNAS HTTPS proxy instead of http://127.0.0.1:8770.
+
 ## 0.2.5 — 25 Dec 2026
 No browser popups: every status message (Saved, recording start/stop, PTZ, settings, folder pick) now shows as an in-app floating toast (green success / red error / blue info, auto-dismiss, ✕ to close), and Remove camera uses an in-app floating confirmation dialog (Esc / click outside cancels). No alert/confirm/prompt anywhere in the UI.
 

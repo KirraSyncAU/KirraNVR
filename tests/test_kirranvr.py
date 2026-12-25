@@ -270,3 +270,36 @@ class TestBrowseRetentionQualitySync(unittest.TestCase):
         for tok in ("browseStorage","Default keep days (new cameras)",
                     "Apply keep-days to all cameras","/api/browse"):
             self.assertIn(tok,app.PAGE)
+
+class OidcHostChangeTests(unittest.TestCase):
+    def test_env_issuer_overrides_stale_persisted_config(self):
+        """Rasel 25 Dec 2026 exact scenario: config.json persisted
+        issuer https://192.168.11.174:8768, container env repaired to
+        .12 — authorize must use .12, not the stale persisted copy."""
+        import json as _j, os, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"config.json"
+            p.write_text(_j.dumps({"cameras":[],"oidc":{
+                "issuer":"https://192.168.11.174:8768",
+                "client_id":"kirranas-kirranvr","client_secret":"old"}}))
+            orig_path, orig_demo = app.CONFIG_PATH, app.DEMO
+            orig_env={k:os.environ.get(k) for k in
+                      ("KIRRANVR_OIDC_ISSUER","KIRRANVR_OIDC_CLIENT_SECRET")}
+            app.CONFIG_PATH, app.DEMO = p, False
+            os.environ["KIRRANVR_OIDC_ISSUER"]="https://192.168.11.12:8768"
+            os.environ["KIRRANVR_OIDC_CLIENT_SECRET"]="new"
+            try:
+                cfg=app.load_config()
+            finally:
+                app.CONFIG_PATH, app.DEMO = orig_path, orig_demo
+                for k,v in orig_env.items():
+                    if v is None: os.environ.pop(k,None)
+                    else: os.environ[k]=v
+            self.assertEqual(cfg["oidc"]["issuer"],"https://192.168.11.12:8768")
+            self.assertEqual(cfg["oidc"]["client_secret"],"new")
+    def test_public_base_forwarded_https_not_loopback(self):
+        h={"Host":"127.0.0.1:8770","X-Forwarded-Host":"192.168.11.12:8448",
+           "X-Forwarded-Proto":"https"}
+        self.assertEqual(app.public_base(h),"https://192.168.11.12:8448")
+        self.assertEqual(app.public_base({"Host":"192.168.11.12:8770"}),
+                         "http://192.168.11.12:8770")

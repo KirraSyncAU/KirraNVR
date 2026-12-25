@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.5"
+VERSION = "0.2.6"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -360,18 +360,50 @@ def quality_info(cam):
 
 # ---------------------------------------------------------------- config
 _DEMO_CFG = None
+def _env_oidc():
+    return {"issuer":os.environ.get("KIRRANVR_OIDC_ISSUER",""),
+            "client_id":os.environ.get("KIRRANVR_OIDC_CLIENT_ID",""),
+            "client_secret":os.environ.get("KIRRANVR_OIDC_CLIENT_SECRET",""),
+            "ca_file":os.environ.get("KIRRANVR_OIDC_CA_FILE","")}
+
 def load_config():
     if DEMO and _DEMO_CFG is not None:
         return json.loads(json.dumps(_DEMO_CFG))
+    cfg=None
     if CONFIG_PATH.exists():
-        try: return json.loads(CONFIG_PATH.read_text())
-        except Exception: pass
-    return {"cameras":[], "storage_path":"/srv/kirranvr", "retention_days":14,
-            "alerts":{"webhook":"","email":"","on_motion":True,"on_offline":True},
-            "oidc":{"issuer":os.environ.get("KIRRANVR_OIDC_ISSUER",""),
-                    "client_id":os.environ.get("KIRRANVR_OIDC_CLIENT_ID","kirranas-kirranvr"),
-                    "client_secret":os.environ.get("KIRRANVR_OIDC_CLIENT_SECRET",""),
-                    "ca_file":os.environ.get("KIRRANVR_OIDC_CA_FILE","")}}
+        try: cfg=json.loads(CONFIG_PATH.read_text())
+        except Exception: cfg=None
+    if not isinstance(cfg,dict):
+        cfg={"cameras":[], "storage_path":"/srv/kirranvr", "retention_days":14,
+             "alerts":{"webhook":"","email":"","on_motion":True,"on_offline":True},
+             "oidc":{}}
+    # KirraNAS-managed OIDC settings come from the environment and must
+    # ALWAYS win over the copy persisted in config.json. Rasel 25 Dec
+    # 2026: NAS IP changed .174 -> .12, KirraNAS repaired the compose
+    # env and recreated the container, but config.json still held the
+    # old issuer, so "Continue with KirraNAS" bounced to the dead old
+    # address forever. Env is the source of truth when set.
+    oidc=dict(cfg.get("oidc") or {})
+    for k,v in _env_oidc().items():
+        if v: oidc[k]=v
+    oidc.setdefault("client_id","kirranas-kirranvr")
+    cfg["oidc"]=oidc
+    return cfg
+
+def public_base(headers):
+    """Browser-visible base URL of this app. Behind the KirraNAS HTTPS
+    proxy the backend sees Host: 127.0.0.1:8770, so the OIDC
+    redirect_uri must be built from X-Forwarded-Proto/Host — otherwise
+    it becomes http://127.0.0.1:8770/oidc/callback, which points at
+    the user's own computer (Rasel 25 Dec 2026)."""
+    proto=(headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+    host=(headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+    if proto not in ("http","https"): proto="http"
+    if not host or not re.fullmatch(r"[A-Za-z0-9._\-]+(:\d+)?|\[[0-9A-Fa-f:]+\](:\d+)?",host):
+        host=headers.get("Host","localhost")
+        if proto=="https" and not headers.get("X-Forwarded-Host"):
+            proto="http"
+    return f"{proto}://{host}"
 
 def save_config(cfg):
     if DEMO:
@@ -1434,10 +1466,9 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config()["oidc"]
             if not cfg.get("issuer"): return self.send_json({"error":"OIDC not configured"},404)
             state = secrets.token_urlsafe(16); SESSIONS["oidc:"+state] = {"state":state}
-            host = self.headers.get("Host","localhost")
             url = (cfg["issuer"].rstrip("/")+"/oidc/authorize?response_type=code"
                    f"&client_id={quote(cfg['client_id'])}&scope=openid%20profile"
-                   f"&redirect_uri={quote('http://'+host+'/oidc/callback',safe='')}&state={state}")
+                   f"&redirect_uri={quote(public_base(self.headers)+'/oidc/callback',safe='')}&state={state}")
             self.send_response(302); self.send_header("Location",url)
             self.send_header("Content-Length","0"); self.end_headers(); return
         if path == "/oidc/callback":
@@ -1445,9 +1476,8 @@ class Handler(BaseHTTPRequestHandler):
             code, state = q.get("code",[""])[0], q.get("state",[""])[0]
             if not cfg.get("issuer") or not code or SESSIONS.pop("oidc:"+state,None) is None:
                 return self.send_html(LOGIN.replace("{err}","KirraNAS sign-in failed — try again.").replace("{oidc}",""),401)
-            host = self.headers.get("Host","localhost")
             try:
-                info = oidc_exchange(cfg, code, "http://"+host+"/oidc/callback")
+                info = oidc_exchange(cfg, code, public_base(self.headers)+"/oidc/callback")
             except Exception:
                 return self.send_html(LOGIN.replace("{err}","KirraNAS sign-in failed — check issuer/CA.").replace("{oidc}",""),401)
             user = info.get("preferred_username") or info.get("sub") or "kirranas-user"
