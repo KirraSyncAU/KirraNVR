@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.7"
+VERSION = "0.2.8"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -159,13 +159,19 @@ def parse_ws_discovery(xml_text, src_ip=""):
     if xaddrs:
         m = re.search(r"https?://([^:/]+)", xaddrs[0])
         if m: ip = m.group(1)
-    name = ""
+    name = ""; hardware = ""
     for s in scopes:
         if "/name/" in s: name = unquote(s.rsplit("/name/",1)[1]).replace("_"," ")
-        if "hardware/" in s and not name:
-            name = unquote(s.rsplit("hardware/",1)[1]).replace("_"," ")
+        if "hardware/" in s:
+            hardware = unquote(s.rsplit("hardware/",1)[1]).replace("_"," ")
+            if not name: name = hardware
+    # EndpointReference Address (urn:uuid:...) is stable per camera even
+    # when its IP changes — a strong identity for IP-change recovery.
+    endpoint = grab("Address")
+    uuid = endpoint.rsplit("uuid:",1)[1].strip().lower() if "uuid:" in endpoint else ""
     return {"ip": ip, "source": "onvif", "ports": [80,554], "name": name,
-            "onvif": {"xaddrs": xaddrs, "scopes": scopes}}
+            "onvif": {"xaddrs": xaddrs, "scopes": scopes, "uuid": uuid,
+                      "hardware": hardware}}
 
 WS_PROBE = """<?xml version="1.0" encoding="UTF-8"?>
 <e:Envelope xmlns:e="http://www.w3.org/2003/05/soap-envelope"
@@ -335,10 +341,301 @@ def discover(cidr=None):
             else:
                 merged[dev["ip"]] = dev
         devices = list(merged.values())
+    if not DEMO:
+        def _enrich(d):
+            onvif = d.get("onvif") or {}
+            ident = {"manufacturer":"", "model": onvif.get("hardware",""),
+                     "serial":"", "firmware":"", "hardware_id":"",
+                     "mac": arp_mac(d["ip"]), "onvif_uuid": onvif.get("uuid","")}
+            if onvif.get("xaddrs"):
+                info = onvif_device_info(d["ip"], xaddrs=onvif["xaddrs"], timeout=1.5)
+                if info:
+                    for k in ("manufacturer","model","serial","firmware","hardware_id"):
+                        if info.get(k): ident[k] = info[k]
+            d["identity"] = ident
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            list(ex.map(_enrich, devices))
     for d in devices:
         d["suggestions"] = suggest(d)
     return {"ok":True,"cidr":", ".join(cidrs),"cidrs":cidrs,"devices":devices,
             "message":f"Scanned {', '.join(cidrs)} — found {len(devices)} possible camera(s). Pick a suggestion to add in one click."}
+
+# ------------------------------------------------- camera identity / refresh
+# Rasel 25 Dec 2026: live view needs a refresh button; if a camera loses
+# connection or its IP changes, scan, recognise the SAME camera, apply
+# the new IP and bring it back online. Identity comes from ONVIF
+# GetDeviceInformation (manufacturer/model/serial/firmware/hardware id),
+# the WS-Discovery endpoint UUID, and the MAC address (ARP table).
+# Auto-apply only on a unique STRONG match (serial, MAC or ONVIF UUID);
+# make/model alone is never enough — several identical cameras would
+# otherwise steal each other's recordings. Without a stored strong
+# identity the user confirms the candidate first (then identity is
+# stored, so the next IP change is automatic).
+IDENTITY_KEYS = ("manufacturer","model","serial","firmware","hardware_id",
+                 "mac","onvif_uuid")
+def parse_device_information(xml_text):
+    """Parse ONVIF GetDeviceInformation response (any namespace prefix)."""
+    if not xml_text or "GetDeviceInformationResponse" not in xml_text:
+        return None
+    def grab(tag):
+        m = re.search(rf"<[^>]*{tag}[^>]*>([^<]*)</", xml_text)
+        return html.unescape(m.group(1)).strip() if m else ""
+    info = {"manufacturer": grab("Manufacturer"), "model": grab("Model"),
+            "firmware": grab("FirmwareVersion"), "serial": grab("SerialNumber"),
+            "hardware_id": grab("HardwareId")}
+    return info if any(info.values()) else None
+
+def _ws_security(username, password):
+    if not username: return ""
+    nonce = secrets.token_bytes(16)
+    created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    digest = base64.b64encode(hashlib.sha1(
+        nonce + created.encode() + (password or "").encode()).digest()).decode()
+    return ("<Security xmlns=\"http://docs.oasis-open.org/wss/2004/01/"
+      "oasis-200401-wss-wssecurity-secext-1.0.xsd\"><UsernameToken>"
+      f"<Username>{html.escape(username)}</Username>"
+      "<Password Type=\"http://docs.oasis-open.org/wss/2004/01/"
+      "oasis-200401-wss-username-token-profile-1.0#PasswordDigest\">"
+      f"{digest}</Password>"
+      "<Nonce EncodingType=\"http://docs.oasis-open.org/wss/2004/01/"
+      "oasis-200401-wss-soap-message-security-1.0#Base64Binary\">"
+      f"{base64.b64encode(nonce).decode()}</Nonce>"
+      f"<Created xmlns=\"http://docs.oasis-open.org/wss/2004/01/"
+      f"oasis-200401-wss-wssecurity-utility-1.0.xsd\">{created}</Created>"
+      "</UsernameToken></Security>")
+
+def onvif_device_info(ip, username="", password="", xaddrs=None, timeout=2.5):
+    """Ask a camera who it is via ONVIF. Returns identity dict or None.
+    Tries the discovered service address first, then common ONVIF ports
+    (80, Tapo 2020, 8899, 8080); with WS-Security digest when we have
+    credentials, plain otherwise (many cameras answer unauthenticated)."""
+    urls = list(xaddrs or [])
+    for port in (80, 2020, 8899, 8080):
+        u = f"http://{ip}:{port}/onvif/device_service" if port != 80 \
+            else f"http://{ip}/onvif/device_service"
+        if u not in urls: urls.append(u)
+    body_tpl = ('<?xml version="1.0" encoding="UTF-8"?>'
+      '<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">'
+      '<s:Header>{sec}</s:Header><s:Body>'
+      '<GetDeviceInformation xmlns="http://www.onvif.org/ver10/device/wsdl"/>'
+      '</s:Body></s:Envelope>')
+    for url in urls:
+        hostport = urlparse(url)
+        if hostport.hostname != ip: continue
+        if not _tcp_open(ip, hostport.port or 80, timeout=0.8): continue
+        for sec in ([_ws_security(username, password), ""] if username else [""]):
+            try:
+                req = urllib.request.Request(url, data=body_tpl.format(sec=sec).encode(),
+                    headers={"Content-Type": "application/soap+xml; charset=utf-8"})
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    info = parse_device_information(
+                        resp.read(65536).decode("utf-8", "ignore"))
+                if info:
+                    info["onvif_url"] = url; return info
+            except Exception:
+                continue
+    return None
+
+def arp_mac(ip):
+    """MAC for a LAN IP from the ARP/neighbour table (nudges ARP first)."""
+    try:
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.sendto(b"\x00", (ip, 9)); u.close(); time.sleep(0.15)
+    except OSError: pass
+    mac = ""
+    try:
+        for line in Path("/proc/net/arp").read_text().splitlines()[1:]:
+            f = line.split()
+            if len(f) >= 4 and f[0] == ip: mac = f[3].lower()
+    except OSError: pass
+    if not mac or mac == "00:00:00:00:00:00":
+        try:
+            r = subprocess.run(["ip","neigh","show",ip], capture_output=True,
+                               text=True, timeout=3)
+            m = re.search(r"lladdr ([0-9a-f:]{17})", r.stdout or "")
+            mac = m.group(1).lower() if m else ""
+        except Exception: mac = ""
+    return "" if mac == "00:00:00:00:00:00" else mac
+
+def camera_ip(cam):
+    if cam.get("ip"): return cam["ip"]
+    m = re.search(r"://(?:[^@/]+@)?([^:/]+)", cam.get("main_rtsp",""))
+    return m.group(1) if m else ""
+
+def fetch_identity(ip, username="", password="", xaddrs=None, uuid="", hardware=""):
+    info = onvif_device_info(ip, username, password, xaddrs) or {}
+    ident = {k: info.get(k,"") for k in IDENTITY_KEYS}
+    ident["mac"] = arp_mac(ip)
+    ident["onvif_uuid"] = (uuid or "").lower()
+    if not ident["model"] and hardware: ident["model"] = hardware
+    ident["source"] = "onvif" if info else ("arp" if ident["mac"] else "")
+    ident["checked_at"] = time.strftime("%Y-%m-%d %H:%M")
+    return ident
+
+def identity_match(stored, found):
+    """(strong, score, reasons). Strong = serial/MAC/ONVIF-UUID equal."""
+    stored, found = stored or {}, found or {}
+    reasons, score = [], 0
+    for key, label in (("serial","serial number"),("mac","MAC address"),
+                       ("onvif_uuid","ONVIF UUID")):
+        a, b = str(stored.get(key,"")).strip().lower(), str(found.get(key,"")).strip().lower()
+        if a and b and a == b:
+            reasons.append(label); score += 100
+    for key in ("manufacturer","model"):
+        a, b = str(stored.get(key,"")).strip().lower(), str(found.get(key,"")).strip().lower()
+        if a and b and (a in b or b in a): score += 20; reasons.append(key)
+    return score >= 100, score, reasons
+
+def replace_url_host(url, old, new):
+    if not url or not old or old == new: return url
+    return re.sub(r"(://(?:[^@/]+@)?)" + re.escape(old) + r"(?=[:/]|$)",
+                  r"\g<1>" + new, url, count=1)
+
+def probe_camera(cam, ip=None):
+    """Online? RTSP answer or ONVIF identity at the camera's IP."""
+    ip = ip or camera_ip(cam)
+    if not ip: return {"online": False, "ip": ip, "identity": None}
+    port_m = re.search(r"://(?:[^@/]+@)?[^:/]+:(\d+)", cam.get("main_rtsp",""))
+    rtsp_port = int(port_m.group(1)) if port_m else 554
+    rtsp_ok, _ = _rtsp_options(ip, rtsp_port) if _tcp_open(ip, rtsp_port, 1.0) else (False,"")
+    ident = fetch_identity(ip, cam.get("username",""), cam.get("password",""),
+                           uuid=(cam.get("identity") or {}).get("onvif_uuid","")
+                           if ip == camera_ip(cam) else "")
+    return {"online": bool(rtsp_ok or ident.get("serial") or ident.get("model")),
+            "rtsp": rtsp_ok, "ip": ip, "identity": ident}
+
+def _apply_new_ip(cfg, cam, new_ip, ident):
+    old = camera_ip(cam)
+    for key in ("main_rtsp","sub_rtsp","snapshot_url"):
+        cam[key] = replace_url_host(cam.get(key,""), old, new_ip)
+    cam["ip"] = new_ip
+    merged = dict(cam.get("identity") or {})
+    for k, v in (ident or {}).items():
+        if v: merged[k] = v
+    cam["identity"] = merged
+    save_config(cfg)
+    was = cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None
+    note = ""
+    if was and not DEMO:
+        stop_recording(cam["id"])
+        r = start_recording(cam, cfg, force=True)
+        note = " Recording restarted." if r.get("ok") else " ⚠️ " + r.get("error","recording restart failed")
+    return old, note
+
+def refresh_camera(cam_id, apply_ip=""):
+    """Refresh one camera: probe current IP; if lost (or a different
+    camera now sits on the old IP), scan for the same identity and
+    apply the new IP. apply_ip = user-confirmed candidate."""
+    cfg = load_config()
+    cam = next((c for c in cfg["cameras"] if c["id"] == cam_id), None)
+    if not cam: return {"ok": False, "error": "Camera not found"}
+    if DEMO:
+        return {"ok": True, "online": True, "ip": camera_ip(cam),
+                "message": f"✅ {cam['name']} is online at {camera_ip(cam)} (demo)",
+                "camera": public_camera(cam)}
+    old_ip = camera_ip(cam)
+    if apply_ip:
+        probe = probe_camera(cam, apply_ip)
+        if not probe["online"]:
+            return {"ok": False, "error": f"No camera answering at {apply_ip} — scan again."}
+        old, note = _apply_new_ip(cfg, cam, apply_ip, probe["identity"])
+        return {"ok": True, "online": True, "ip": apply_ip, "moved_from": old,
+                "message": f"✅ {cam['name']} moved {old} → {apply_ip} and is back online.{note}",
+                "camera": public_camera(cam)}
+    probe = probe_camera(cam)
+    stored = cam.get("identity") or {}
+    found_here = probe["identity"] or {}
+    # A different camera may have taken the old IP (DHCP reuse).
+    impostor = bool(probe["online"] and stored.get("serial")
+                    and found_here.get("serial")
+                    and stored["serial"].lower() != found_here["serial"].lower())
+    if probe["online"] and not impostor:
+        merged = dict(stored)
+        for k, v in found_here.items():
+            if v: merged[k] = v
+        cam["identity"] = merged; cam["ip"] = old_ip; save_config(cfg)
+        who = " ".join(x for x in (merged.get("manufacturer"), merged.get("model")) if x)
+        return {"ok": True, "online": True, "ip": old_ip,
+                "message": f"✅ {cam['name']} is online at {old_ip}" + (f" ({who})" if who else ""),
+                "camera": public_camera(cam)}
+    # Lost: scan. Stage 1 ONVIF/mDNS (UUID identity, fast), stage 2 the
+    # camera's old network + this LAN (serial/MAC identity).
+    used = {camera_ip(c) for c in cfg["cameras"] if c["id"] != cam_id}
+    candidates = {}
+    def consider(dev):
+        ip = dev.get("ip","")
+        if not ip or ip == old_ip or ip in used or ip in candidates: return
+        onvif = dev.get("onvif") or {}
+        ident = fetch_identity(ip, cam.get("username",""), cam.get("password",""),
+                               xaddrs=onvif.get("xaddrs"), uuid=onvif.get("uuid",""),
+                               hardware=onvif.get("hardware",""))
+        strong, score, reasons = identity_match(stored, ident)
+        candidates[ip] = {"ip": ip, "identity": ident, "strong": strong,
+                          "score": score, "reasons": reasons,
+                          "name": dev.get("name","")}
+    for dev in discover_onvif() + discover_mdns():
+        consider(dev)
+    if not any(c["strong"] for c in candidates.values()):
+        cidrs = []
+        for base in (old_ip, lan_cidr().split("/")[0]):
+            try:
+                net = str(ipaddress.ip_network(base + "/24", strict=False))
+                if net not in cidrs: cidrs.append(net)
+            except ValueError: pass
+        extra, _err = parse_cidrs(cfg.get("scan_networks") or "")
+        for net in extra:
+            if net not in cidrs: cidrs.append(net)
+        for net in cidrs:
+            for dev in scan_subnet(net).get("devices", []):
+                consider(dev)
+    strong = [c for c in candidates.values() if c["strong"]]
+    if len(strong) == 1:
+        hit = strong[0]
+        old, note = _apply_new_ip(cfg, cam, hit["ip"], hit["identity"])
+        return {"ok": True, "online": True, "ip": hit["ip"], "moved_from": old,
+                "message": (f"✅ {cam['name']} found at new IP {hit['ip']} "
+                            f"(matched by {' + '.join(hit['reasons'])}) — "
+                            f"updated from {old} and back online.{note}"),
+                "camera": public_camera(cam)}
+    if len(strong) > 1:
+        return {"ok": False, "online": False,
+                "error": "More than one camera matches this identity — not guessing. "
+                         "Check for a duplicate/cloned camera, then refresh again.",
+                "candidates": [_public_candidate(c) for c in strong]}
+    # No strong identity stored/matched: offer likely candidates for the
+    # user to confirm (same make/model first), never auto-apply.
+    likely = sorted(candidates.values(), key=lambda c: -c["score"])
+    likely = [c for c in likely if c["identity"].get("serial") or c["identity"].get("model")
+              or c["score"] > 0][:6]
+    why = ("a different camera is now on the old IP" if impostor
+           else f"no answer at {old_ip}")
+    if likely:
+        return {"ok": False, "online": False, "needs_confirmation": True,
+                "error": (f"⚠️ {cam['name']} lost ({why}). Found {len(likely)} possible "
+                          "camera(s) — confirm which one is it and KirraNVR will "
+                          "remember its serial/MAC so next time is automatic."),
+                "candidates": [_public_candidate(c) for c in likely]}
+    return {"ok": False, "online": False,
+            "error": (f"⚠️ {cam['name']} lost ({why}) and no matching camera was found "
+                      "on the scanned networks. Check power/cable/Wi-Fi, or add its "
+                      "new network under Add camera and refresh again.")}
+
+def _public_candidate(c):
+    ident = c["identity"]
+    return {"ip": c["ip"], "manufacturer": ident.get("manufacturer",""),
+            "model": ident.get("model",""), "serial": ident.get("serial",""),
+            "mac": ident.get("mac",""), "reasons": c["reasons"]}
+
+def refresh_cameras(data):
+    if data.get("id"):
+        return refresh_camera(data["id"], (data.get("apply_ip") or "").strip())
+    cfg = load_config(); results = []
+    for cam in cfg["cameras"]:
+        results.append({"id": cam["id"], "name": cam["name"],
+                        **refresh_camera(cam["id"])})
+    online = sum(1 for r in results if r.get("online"))
+    return {"ok": True, "results": results,
+            "message": f"Refreshed {len(results)} camera(s): {online} online."}
 
 # ---------------------------------------------------------------- recording quality
 RECORD_QUALITIES = {
@@ -469,6 +766,8 @@ def public_camera(cam):
     c["recording"] = cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None
     c["record_health"] = record_health(cam)
     c["record_quality"] = record_quality(cam); c["quality"] = quality_info(cam)
+    c["ip"] = camera_ip(cam)
+    c["identity"] = {k: (cam.get("identity") or {}).get(k,"") for k in IDENTITY_KEYS}
     return c
 
 def record_health(cam):
@@ -505,6 +804,7 @@ def validate_camera(data):
                       "person": bool(data.get("detect_person", False)),
                       "vehicle": bool(data.get("detect_vehicle", False)),
                       "zones": data.get("zones",[])},
+           "identity": data.get("identity") if isinstance(data.get("identity"), dict) else {},
            "enabled": data.get("enabled", True)}
     return cam, None
 
@@ -515,8 +815,16 @@ def camera_action(data):
         if err: return {"ok":False,"error":err}
         if any(c["main_rtsp"]==cam["main_rtsp"] for c in cfg["cameras"]):
             return {"ok":False,"error":"That stream is already added"}
+        if not DEMO and not any((cam.get("identity") or {}).get(k) for k in IDENTITY_KEYS):
+            try:
+                cam["identity"] = fetch_identity(camera_ip(cam),
+                    cam.get("username",""), cam.get("password",""))
+            except Exception: pass
         cfg["cameras"].append(cam); save_config(cfg)
-        return {"ok":True,"message":f"📷 {cam['name']} added","camera":public_camera(cam)}
+        who = " ".join(x for x in ((cam.get("identity") or {}).get("manufacturer"),
+                                   (cam.get("identity") or {}).get("model")) if x)
+        return {"ok":True,"message":f"📷 {cam['name']} added" + (f" ({who})" if who else ""),
+                "camera":public_camera(cam)}
     if act == "update":
         for i,c in enumerate(cfg["cameras"]):
             if c["id"]==data.get("id"):
@@ -1080,7 +1388,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <main>
 <section class="tabpane on" id=pane-live>
 <div class=row><h2 style=margin:6px 0>Live view</h2><span class=muted>Drag tiles to arrange your wall</span>
-<span style=flex:1></span><label>Layout</label>
+<span style=flex:1></span><button class=ghost onclick=refreshAll(this)>↻ Refresh all</button><label>Layout</label>
 <select id=cols onchange=setCols(this.value)><option value=1>1 × 1</option><option value=2 selected>2 × 2</option>
 <option value=3>3 × 3</option><option value=4>4 × 4</option></select></div>
 <div class="grid c2" id=live></div></section>
@@ -1225,9 +1533,11 @@ async function load(){const s=await api('/api/state');cams=s.cameras;$('#who').t
  $('#live').className='grid c'+cols;
  $('#live').innerHTML=cams.length?cams.map(c=>`<div class="card cam" draggable=true data-id="${c.id}">
   <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span></div>
+  <div class=muted>${identLine(c)}</div><div class=muted id=cammsg-${c.id}></div>
   ${c.record_health&&c.record_health.state=='error'?`<div class=health-err>⚠️ Recording problem: ${esc(c.record_health.last_error)}${c.record_health.retry_in_s?' (retrying automatically)':''}</div>`:''}
   <img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt="">
   <div class=row style="align-items:flex-start"><div class=row>
+  <button class=ghost onclick="refreshCam(this,'${c.id}')">↻ Refresh</button>
   <button class=ghost onclick="refreshSnap(this,'${c.id}')">↻ Snapshot</button>
   <a href="/api/cameras/${c.id}/live" target=_blank><button class=ghost>▶ Live</button></a>
   <button class=ghost onclick="rec('${c.id}','${c.recording?'stop':'start'}')">${c.recording?'⏹ Stop':'🔴 Record'}</button>
@@ -1338,6 +1648,29 @@ document.addEventListener('DOMContentLoaded',()=>{const v=$('#player');if(!v)ret
   if(!ph){ph=document.createElement('div');ph.className='playhead';$('#timeline').appendChild(ph);}
   ph.style.display='block';ph.style.left=(t/86400*100)+'%';};});
 function refreshSnap(btn,id){btn.closest('.cam').querySelector('img').src=`/api/cameras/${id}/snapshot?t=${Date.now()}`}
+function identLine(c){const i=c.identity||{};const who=[i.manufacturer,i.model].filter(Boolean).join(' ');
+ const bits=[c.ip?'📍 '+c.ip:'',who?'🏷️ '+who:'',i.serial?'S/N '+i.serial:'',
+  i.mac?'MAC '+i.mac:'',i.firmware?'fw '+i.firmware:''].filter(Boolean);
+ return bits.length?esc(bits.join(' · ')):'📍 '+esc(c.ip||'')+' · press ↻ Refresh to learn make/model/serial';}
+async function refreshCam(btn,id){const msg=document.getElementById('cammsg-'+id);
+ if(btn){btn.disabled=true;btn.textContent='↻ Checking…';}
+ if(msg)msg.textContent='Checking camera — if it moved, scanning for the same serial/MAC…';
+ const r=await api('/api/cameras/refresh',{id});
+ if(btn){btn.disabled=false;btn.textContent='↻ Refresh';}
+ if(r.ok){toast(r.message);load();return;}
+ toast(r.error||'Camera not found','err');
+ if(msg&&r.candidates&&r.candidates.length){
+  msg.innerHTML='Is one of these your camera?<br>'+r.candidates.map(x=>
+   `<span class=row><b>${esc(x.ip)}</b><span>${esc([x.manufacturer,x.model].filter(Boolean).join(' '))}${x.serial?' · S/N '+esc(x.serial):''}${x.mac?' · MAC '+esc(x.mac):''}</span>`+
+   `<button class=ghost onclick="applyIp(this,'${id}','${esc(x.ip)}')">✅ This is it — use ${esc(x.ip)}</button></span>`).join('');}
+ else if(msg)msg.textContent=r.error||'';}
+async function applyIp(btn,id,ip){btn.disabled=true;btn.textContent='Applying…';
+ const r=await api('/api/cameras/refresh',{id,apply_ip:ip});notify(r);if(r.ok)load();}
+async function refreshAll(btn){btn.disabled=true;btn.textContent='↻ Refreshing…';
+ const r=await api('/api/cameras/refresh',{});
+ btn.disabled=false;btn.textContent='↻ Refresh all';
+ (r.results||[]).forEach(x=>{if(!x.ok)toast(x.name+': '+(x.error||'offline'),'err');});
+ toast(r.message||'Refreshed');load();}
 async function discover(){wizStep(1);$('#discMsg').textContent='Searching ONVIF + mDNS + network…';
  const r=await api('/api/discover',{cidr:$('#cidr').value});foundDevs=r.devices||[];
  $('#discMsg').textContent=r.message||r.error||'';wizStep(foundDevs.length?2:1);renderFound();}
@@ -1349,6 +1682,7 @@ function renderFound(){const q=($('#brandSearch').value||'').toLowerCase();
    <img class=thumb style="width:220px" src="/api/thumb?name=${encodeURIComponent(d.name||d.hostname||d.ip)}" alt="Camera preview">
    <div style=flex:1><b>📷 ${esc(d.name||d.hostname||d.ip)}</b>
    <span class=muted>${esc(d.ip)} · found via ${esc(d.source)} · ports ${d.ports.join(', ')}</span>
+   ${d.identity&&(d.identity.manufacturer||d.identity.model||d.identity.serial)?`<div class=muted>🏷️ ${esc([d.identity.manufacturer,d.identity.model].filter(Boolean).join(' '))}${d.identity.serial?' · S/N '+esc(d.identity.serial):''}${d.identity.mac?' · MAC '+esc(d.identity.mac):''}</div>`:''}
    ${sugg.map(({s,si})=>`<div class=row style="margin-top:8px">
     <span class=conf>${s.confidence}%</span><b>${esc(s.brand)}</b><span class=muted>${esc(s.why)}</span>
     <input id=nm-${di}-${si} value="${esc(s.name_suggestion)}" size=16>
@@ -1374,7 +1708,7 @@ async function testSugg(di,si){wizStep(3);const s=foundDevs[di].suggestions[si];
  const r=await api('/api/test',{url:s.main_rtsp,sub_rtsp:s.sub_rtsp,snapshot_url:s.snapshot_url,name:s.name_suggestion,username:$('#un-'+di+'-'+si).value,password:$('#pw-'+di+'-'+si).value});
  showPreview($('#msg-'+di),r);}
 async function addSugg(di,si){const s=foundDevs[di].suggestions[si];
- const r=await api('/api/cameras',{action:'add',name:$('#nm-'+di+'-'+si).value,brand:s.brand,ip:s.ip,
+ const r=await api('/api/cameras',{action:'add',name:$('#nm-'+di+'-'+si).value,brand:s.brand,ip:s.ip,identity:foundDevs[di].identity||{},
   main_rtsp:s.main_rtsp,sub_rtsp:s.sub_rtsp,snapshot_url:s.snapshot_url,
   username:$('#un-'+di+'-'+si).value,password:$('#pw-'+di+'-'+si).value});
  $('#msg-'+di).textContent=r.message||r.error||'';if(r.ok){wizStep(4);load();}}
@@ -1796,6 +2130,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/test":
             return self.send_json(test_stream(data.get("url",""),data.get("username",""),data.get("password",""),data.get("sub_rtsp",""),data.get("snapshot_url",""),data.get("name","Camera")))
         if path == "/api/cameras": return self.send_json(camera_action(data))
+        if path == "/api/cameras/refresh": return self.send_json(refresh_cameras(data))
         if path == "/api/layout": return self.send_json(save_layout(data.get("order",[]),data.get("cols",2)))
         if path == "/api/ptz": return self.send_json(ptz_action(data.get("id",""),data.get("direction","")))
         if path == "/api/summary": return self.send_json(start_day_summary(data))
@@ -1843,6 +2178,15 @@ def recorder_quality_changed(cam):
     h=REC_HEALTH.get(cam["id"],{})
     return bool(h.get("quality")) and h["quality"]!=record_quality(cam)
 
+_AUTO_REFRESH = {}
+def _auto_recover(cam):
+    try:
+        r = refresh_camera(cam["id"])
+        if r.get("moved_from"):
+            print(f"KirraNVR: {cam['name']} recovered at {r['ip']} (was {r['moved_from']})")
+    except Exception:
+        pass
+
 def scheduler_loop():
     while True:
         try:
@@ -1855,6 +2199,14 @@ def scheduler_loop():
                     start_recording(cam,cfg)
                 elif not should_record(cam) and running:
                     stop_recording(cam["id"])
+                # Lost camera (recorder failing): scan for its identity
+                # at a new IP at most every 10 minutes, in its own thread.
+                if (not DEMO and cam.get("enabled", True) and should_record(cam)
+                        and record_health(cam).get("state") == "error"
+                        and time.time() - _AUTO_REFRESH.get(cam["id"], 0) > 600):
+                    _AUTO_REFRESH[cam["id"]] = time.time()
+                    threading.Thread(target=_auto_recover, args=(dict(cam),),
+                                     daemon=True).start()
             apply_retention(cfg); cleanup_empty_recordings(cfg)
         except Exception:
             pass

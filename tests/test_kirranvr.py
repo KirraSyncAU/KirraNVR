@@ -358,3 +358,138 @@ class SetupWizardTests(unittest.TestCase):
                     "Continue with KirraNAS","Use my Linux account",
                     "Run the setup wizard"):
             self.assertIn(tok,src)
+
+class CameraIdentityRefreshTests(unittest.TestCase):
+    INFO_XML = """<s:Envelope><s:Body><tds:GetDeviceInformationResponse>
+      <tds:Manufacturer>TP-Link</tds:Manufacturer><tds:Model>Tapo C210</tds:Model>
+      <tds:FirmwareVersion>1.3.9</tds:FirmwareVersion>
+      <tds:SerialNumber>ABC123456</tds:SerialNumber>
+      <tds:HardwareId>1.0</tds:HardwareId>
+      </tds:GetDeviceInformationResponse></s:Body></s:Envelope>"""
+    def setUp(self):
+        app.DEMO = False
+        app._DEMO_CFG = None
+    def test_parse_device_information(self):
+        info = app.parse_device_information(self.INFO_XML)
+        self.assertEqual(info["manufacturer"], "TP-Link")
+        self.assertEqual(info["model"], "Tapo C210")
+        self.assertEqual(info["serial"], "ABC123456")
+        self.assertIsNone(app.parse_device_information("<html>no</html>"))
+    def test_ws_discovery_uuid_identity(self):
+        xml = """<Envelope><Body><ProbeMatches><ProbeMatch>
+          <EndpointReference><Address>urn:uuid:1111-AAAA</Address></EndpointReference>
+          <XAddrs>http://192.168.22.50:2020/onvif/device_service</XAddrs>
+          <Scopes>onvif://www.onvif.org/name/Garage onvif://www.onvif.org/hardware/Tapo_C210</Scopes>
+          </ProbeMatch></ProbeMatches></Body></Envelope>"""
+        d = app.parse_ws_discovery(xml, "192.168.22.50")
+        self.assertEqual(d["onvif"]["uuid"], "1111-aaaa")
+        self.assertEqual(d["onvif"]["hardware"], "Tapo C210")
+    def test_match_strong_only_on_serial_mac_uuid(self):
+        stored = {"serial":"ABC123","mac":"aa:bb:cc:dd:ee:ff",
+                  "manufacturer":"TP-Link","model":"Tapo C210"}
+        strong,_,why = app.identity_match(stored, {"serial":"abc123"})
+        self.assertTrue(strong); self.assertIn("serial number", why)
+        strong,_,_ = app.identity_match(stored, {"mac":"AA:BB:CC:DD:EE:FF"})
+        self.assertTrue(strong)
+        # Same make/model alone must never auto-apply (identical cameras).
+        strong,score,_ = app.identity_match(stored,
+            {"manufacturer":"TP-Link","model":"Tapo C210","serial":"OTHER999"})
+        self.assertFalse(strong)
+    def test_replace_url_host_keeps_port_path_creds(self):
+        self.assertEqual(
+            app.replace_url_host("rtsp://user:pw@192.168.22.6:554/stream1",
+                                 "192.168.22.6", "192.168.22.99"),
+            "rtsp://user:pw@192.168.22.99:554/stream1")
+        self.assertEqual(
+            app.replace_url_host("http://192.168.22.6/snap.jpg",
+                                 "192.168.22.6", "192.168.22.99"),
+            "http://192.168.22.99/snap.jpg")
+    def _cfg_with_cam(self, identity):
+        cfg = {"cameras":[{"id":"cam1","name":"Garage","brand":"TP-Link Tapo / VIGI",
+                "ip":"192.168.22.6","username":"u","password":"p",
+                "main_rtsp":"rtsp://192.168.22.6:554/stream1",
+                "sub_rtsp":"rtsp://192.168.22.6:554/stream2","snapshot_url":"",
+                "record_mode":"off","record_quality":"original","retention_days":14,
+                "schedule_hours":list(range(24)),"detect":{},"enabled":True,
+                "identity":identity}],
+               "storage_path":"/tmp/nvr","retention_days":14,"alerts":{},"oidc":{}}
+        saved = {}
+        orig_load, orig_save = app.load_config, app.save_config
+        app.load_config = lambda: cfg
+        app.save_config = lambda c: saved.update(c)
+        self.addCleanup(lambda: setattr(app,"load_config",orig_load))
+        self.addCleanup(lambda: setattr(app,"save_config",orig_save))
+        return cfg, saved
+    def test_refresh_finds_moved_camera_by_serial(self):
+        cfg,_ = self._cfg_with_cam({"serial":"ABC123","manufacturer":"TP-Link",
+                                    "model":"Tapo C210"})
+        orig = (app.probe_camera, app.discover_onvif, app.discover_mdns,
+                app.scan_subnet, app.fetch_identity)
+        self.addCleanup(lambda: setattr(app,"probe_camera",orig[0]))
+        self.addCleanup(lambda: setattr(app,"discover_onvif",orig[1]))
+        self.addCleanup(lambda: setattr(app,"discover_mdns",orig[2]))
+        self.addCleanup(lambda: setattr(app,"scan_subnet",orig[3]))
+        self.addCleanup(lambda: setattr(app,"fetch_identity",orig[4]))
+        app.probe_camera = lambda cam, ip=None: {"online":False,"ip":ip or "192.168.22.6","identity":{}}
+        app.discover_onvif = lambda timeout=3.0: []
+        app.discover_mdns = lambda timeout=2.5: []
+        app.scan_subnet = lambda net: {"ok":True,"devices":[
+            {"ip":"192.168.22.99","source":"scan","ports":[554]},
+            {"ip":"192.168.22.100","source":"scan","ports":[554]}]}
+        def fake_ident(ip, u="", p="", xaddrs=None, uuid="", hardware=""):
+            if ip == "192.168.22.99":
+                return {"serial":"ABC123","manufacturer":"TP-Link","model":"Tapo C210",
+                        "mac":"aa:bb:cc:00:00:99"}
+            return {"serial":"ZZZ999","manufacturer":"TP-Link","model":"Tapo C210"}
+        app.fetch_identity = fake_ident
+        r = app.refresh_camera("cam1")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["ip"], "192.168.22.99")
+        self.assertEqual(r["moved_from"], "192.168.22.6")
+        cam = cfg["cameras"][0]
+        self.assertEqual(cam["ip"], "192.168.22.99")
+        self.assertIn("192.168.22.99:554/stream1", cam["main_rtsp"])
+        self.assertIn("192.168.22.99:554/stream2", cam["sub_rtsp"])
+        self.assertEqual(cam["identity"]["mac"], "aa:bb:cc:00:00:99")
+    def test_refresh_no_identity_asks_user_not_guess(self):
+        cfg,_ = self._cfg_with_cam({})
+        orig = (app.probe_camera, app.discover_onvif, app.discover_mdns,
+                app.scan_subnet, app.fetch_identity)
+        for name, fn in zip(("probe_camera","discover_onvif","discover_mdns",
+                             "scan_subnet","fetch_identity"), orig):
+            self.addCleanup(lambda n=name,f=fn: setattr(app,n,f))
+        app.probe_camera = lambda cam, ip=None: {"online":False,"ip":"192.168.22.6","identity":{}}
+        app.discover_onvif = lambda timeout=3.0: []
+        app.discover_mdns = lambda timeout=2.5: []
+        app.scan_subnet = lambda net: {"ok":True,"devices":[
+            {"ip":"192.168.22.99","source":"scan","ports":[554]}]}
+        app.fetch_identity = lambda ip,*a,**k: {"serial":"ABC123",
+            "manufacturer":"TP-Link","model":"Tapo C210","mac":"aa:bb:cc:00:00:99"}
+        r = app.refresh_camera("cam1")
+        self.assertFalse(r["ok"]); self.assertTrue(r["needs_confirmation"])
+        self.assertEqual(r["candidates"][0]["ip"], "192.168.22.99")
+        self.assertEqual(cfg["cameras"][0]["ip"], "192.168.22.6")  # unchanged
+        # User confirms -> applied + identity learned.
+        app.probe_camera = lambda cam, ip=None: {"online":True,"ip":ip,
+            "identity":{"serial":"ABC123","manufacturer":"TP-Link","model":"Tapo C210"}}
+        r2 = app.refresh_camera("cam1", apply_ip="192.168.22.99")
+        self.assertTrue(r2["ok"], r2)
+        self.assertEqual(cfg["cameras"][0]["identity"]["serial"], "ABC123")
+    def test_refresh_online_learns_identity(self):
+        cfg,_ = self._cfg_with_cam({})
+        orig = app.probe_camera
+        self.addCleanup(lambda: setattr(app,"probe_camera",orig))
+        app.probe_camera = lambda cam, ip=None: {"online":True,"ip":"192.168.22.6",
+            "identity":{"serial":"ABC123","manufacturer":"TP-Link","model":"Tapo C210",
+                        "mac":"aa:bb:cc:00:00:06","firmware":"1.3.9"}}
+        r = app.refresh_camera("cam1")
+        self.assertTrue(r["ok"]); self.assertIn("Tapo C210", r["message"])
+        self.assertEqual(cfg["cameras"][0]["identity"]["serial"], "ABC123")
+        pub = app.public_camera(cfg["cameras"][0])
+        self.assertEqual(pub["identity"]["serial"], "ABC123")
+        self.assertNotIn("password", pub)
+    def test_refresh_ui_present(self):
+        for token in ("↻ Refresh all", "refreshCam(this", "identLine(c)",
+                      "applyIp(this", "/api/cameras/refresh",
+                      "same serial/MAC"):
+            self.assertIn(token, app.PAGE)

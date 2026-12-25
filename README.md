@@ -30,6 +30,7 @@ LAN claiming admin on an existing install.
 
 ## Features (phase 1)
 
+- **↻ Refresh + IP-change recovery** — live tiles show make/model/serial/MAC (ONVIF); if a camera's IP changes, Refresh finds the same camera by serial/MAC/UUID, updates its address and brings it back online (asks first if identity isn't known yet, never guesses between identical cameras).
 - **🔍 Auto-discovery** — ONVIF WS-Discovery, mDNS and network scan find
   cameras on your LAN automatically.
 - **💡 Adding suggestions** — brand/model recognised (Hikvision,
