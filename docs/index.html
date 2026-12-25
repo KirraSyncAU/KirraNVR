@@ -1,0 +1,36 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>KirraNVR — KirraSyncAU</title><meta name="description" content="Auto-discover your cameras, one-click add, record to your NAS — open source, no limitations, no subscription.">
+<style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f1020;color:#eef;line-height:1.55}
+a{color:#8fd3ff}header{padding:56px 20px 36px;text-align:center;background:linear-gradient(135deg,#1b1e3f,#3a2560)}
+h1{font-size:2.6rem;margin:.2em 0}.tag{font-size:1.15rem;color:#cfd2ff;max-width:760px;margin:auto}
+main{max-width:980px;margin:auto;padding:24px 20px 60px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.card{background:#1a1c33;border:1px solid #33365e;border-radius:14px;padding:18px}.card h3{margin-top:0}
+.badge{display:inline-block;background:#e8b64c;color:#201a00;border-radius:999px;padding:2px 12px;font-weight:700;font-size:.85rem}
+.status{background:#23264a;border-left:5px solid #e8b64c;padding:14px 18px;border-radius:8px}
+pre{background:#080918;padding:16px;border-radius:10px;overflow:auto}code{font-family:ui-monospace,Menlo,monospace}
+.copy{background:#e8b64c;border:0;border-radius:8px;padding:9px 16px;font-weight:700;cursor:pointer}
+img.shot{width:100%;border-radius:12px;border:1px solid #33365e}figure{margin:24px 0}figcaption{color:#b9bce0;font-size:.92rem;text-align:center;margin-top:8px}
+.mock{background:#171936;border:1px dashed #e8b64c;border-radius:14px;padding:18px}.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.tile{background:#22254d;border-radius:10px;padding:14px;text-align:center}.big{font-size:1.6rem;font-weight:800}
+footer{text-align:center;color:#b9bce0;padding:30px 20px;border-top:1px solid #33365e}.btn{display:inline-block;background:#7c5cff;color:#fff;padding:10px 18px;border-radius:9px;text-decoration:none;font-weight:700;margin:6px}</style></head><body>
+<header><span class="badge">KirraSyncAU · open source · no subscription</span>
+<h1>KirraNVR</h1><p class="tag">Auto-discover your cameras, one-click add, record to your NAS — open source, no limitations, no subscription.</p>
+<p><a class="btn" href="https://github.com/KirraSyncAU/KirraNVR">View on GitHub</a>
+<a class="btn" href="https://github.com/KirraSyncAU/KirraNVR/blob/main/README.md">Full README</a></p></header>
+<main><div class="status"><strong>Honest status:</strong> v0.2.5. Live view, recording and playback work with real RTSP/ONVIF cameras (Tapo needs a Camera Account created in its app first). Local AI motion/person/vehicle detection is phase 2 — not in this release.</div>
+<h2>What it does</h2><div class="grid"><div class="card"><h3>🔍 Auto-discovery</h3><p>ONVIF, mDNS and network scan find cameras; brand/model and stream suggestions with one-click add.</p></div><div class="card"><h3>📺 Live wall</h3><p>1×1–4×4 layouts, snapshots and live preview; black-screen failures show a clear reason, never a silent black tile.</p></div><div class="card"><h3>🎞️ Playback</h3><p>Preview window, clickable 24h timeline, full-day continuous play, and a quick timelapse summary of the day (~5 min at 300×) with MP4 export.</p></div><div class="card"><h3>🔴 Recording your way</h3><p>Always or tap-the-hours schedule, retention cleanup, per-camera quality: Original, H.265 compressed, or Web 720p with storage estimates.</p></div><div class="card"><h3>🖥️ Docker or native</h3><p>Install as a Docker bundle in KirraNAS or natively on the OS (systemd) — native also works on 32-bit.</p></div><div class="card"><h3>🔐 KirraNAS login</h3><p>Continue with KirraNAS SSO through the gatekeeper, or host PAM login standalone.</p></div></div><figure><img class="shot" src="screenshot-live.svg" alt="Live view"><figcaption>Live view — sample/demo data, not a live system.</figcaption></figure><figure><img class="shot" src="screenshot-discover.svg" alt="Discover wizard"><figcaption>Discover wizard — sample/demo data, not a live system.</figcaption></figure><figure><img class="shot" src="screenshot-playback.svg" alt="Playback timeline"><figcaption>Playback timeline — sample/demo data, not a live system.</figcaption></figure><h2>Install</h2><pre><code>curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/install.sh | sudo bash</code></pre>
+<button class="copy" data-cmd="curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/install.sh | sudo bash">Copy install command</button><p>Then open http://&lt;server-ip&gt;:8770/ and sign in with your Linux username/password. In KirraNAS, install from the App Store (Docker or native) and open it through the gatekeeper.</p>
+<h2>Family</h2><p>Part of the KirraSyncAU suite:
+<a href="https://kirrasyncau.github.io/KirraNAS/">KirraNAS</a> ·
+<a href="https://kirrasyncau.github.io/KirraNVR/">KirraNVR</a> ·
+<a href="https://kirrasyncau.github.io/KirraDisk/">KirraDisk</a> ·
+<a href="https://kirrasyncau.github.io/kirrabackup/">KirraBackup</a> ·
+<a href="https://kirrasyncau.github.io/KirraWatch/">KirraWatch</a> ·
+<a href="https://kirrasyncau.github.io/KirraGate/">KirraGate</a> ·
+<a href="https://kirrasyncau.github.io/KirraRMM/">KirraRMM</a></p>
+</main><footer><p>Concept, idea and project management — <strong>Rasel Mahmud</strong> (founder).
+Developed by Ashi and Arizrah, AI assistants on the KirraSyncAU team.
+Bundled upstream projects are credited in the repository and are never forked or rebranded.</p>
+<p>Copyright / takedown contact: <a href="mailto:KirraSyncAU@gmail.com">KirraSyncAU@gmail.com</a> · MIT licence (see repository).</p></footer>
+<script>document.querySelectorAll('.copy').forEach(b=>b.onclick=async()=>{try{await navigator.clipboard.writeText(b.dataset.cmd);b.textContent='Copied ✓'}catch(e){b.textContent='Select & copy manually'}setTimeout(()=>b.textContent='Copy install command',2500)})</script></body></html>
