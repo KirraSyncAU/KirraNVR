@@ -502,6 +502,43 @@ class CameraIdentityRefreshTests(unittest.TestCase):
                       "🔴 Disconnected", "class=preview"):
             self.assertIn(token, app.PAGE)
 
+    def test_refresh_mac_impostor_triggers_scan(self):
+        # DHCP gave the old IP to a different camera (same model, no
+        # serial reported, different MAC): must not call it "online".
+        cfg,_ = self._cfg_with_cam({"mac":"aa:bb:cc:00:00:06",
+                                    "manufacturer":"TP-Link","model":"Tapo C210"})
+        orig = (app.probe_camera, app.discover_onvif, app.discover_mdns,
+                app.scan_subnet, app.fetch_identity)
+        for name, fn in zip(("probe_camera","discover_onvif","discover_mdns",
+                             "scan_subnet","fetch_identity"), orig):
+            self.addCleanup(lambda n=name,f=fn: setattr(app,n,f))
+        app.probe_camera = lambda cam, ip=None: {"online":True,
+            "ip":"192.168.22.6","identity":{"mac":"aa:bb:cc:00:00:77",
+            "manufacturer":"TP-Link","model":"Tapo C210"}}
+        app.discover_onvif = lambda timeout=3.0: []
+        app.discover_mdns = lambda timeout=2.5: []
+        app.scan_subnet = lambda net: {"ok":True,"devices":[
+            {"ip":"192.168.22.99","source":"scan","ports":[554]}]}
+        app.fetch_identity = lambda ip,*a,**k: {"mac":"aa:bb:cc:00:00:06",
+            "serial":"ABC123","manufacturer":"TP-Link","model":"Tapo C210"}
+        r = app.refresh_camera("cam1")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["ip"], "192.168.22.99")
+        self.assertEqual(cfg["cameras"][0]["identity"]["serial"], "ABC123")
+    def test_learn_identity_while_reachable(self):
+        cfg,_ = self._cfg_with_cam({})
+        orig = app.fetch_identity
+        self.addCleanup(lambda: setattr(app,"fetch_identity",orig))
+        app.fetch_identity = lambda ip,*a,**k: {"serial":"ABC123",
+            "manufacturer":"TP-Link","model":"Tapo C210","mac":"aa:bb:cc:00:00:06"}
+        app._learn_identity(dict(cfg["cameras"][0]))
+        self.assertEqual(cfg["cameras"][0]["identity"]["serial"], "ABC123")
+        # A different strong identity is never overwritten.
+        app.fetch_identity = lambda ip,*a,**k: {"serial":"OTHER999",
+            "manufacturer":"TP-Link","model":"Tapo C210"}
+        app._learn_identity(dict(cfg["cameras"][0]))
+        self.assertEqual(cfg["cameras"][0]["identity"]["serial"], "ABC123")
+
 class OtherNvrTests(unittest.TestCase):
     def setUp(self):
         app.DEMO = True
@@ -576,4 +613,78 @@ class OtherNvrTests(unittest.TestCase):
         for token in ("🗄️ Other NVRs", "pane-nvrs", "nvrBrand", "testNvr(this)",
                       "addNvr(this)", "/api/nvrs", "About the QR code",
                       "renderNvrs()", "channel_cameras"):
+            self.assertIn(token, app.PAGE)
+    def _nvr_cfg(self, serial="TESTSERIAL1234"):
+        app.DEMO = False
+        self.addCleanup(lambda: setattr(app, "DEMO", True))
+        device = {"id":"nvr1","name":"Parents house","brand":"Dahua / Amcrest",
+                  "brand_id":"dahua","host":"192.168.1.108","port":554,
+                  "web_port":80,"channels":2,"username":"admin",
+                  "password":"secret","serial":serial,"template":""}
+        chans = []
+        for ch in (1,2):
+            raw = app.nvr_channel_camera(device, ch)
+            cam, err = app.validate_camera(raw); assert not err
+            chans.append(cam)
+        cfg = {"cameras":chans,"nvrs":[device],"storage_path":"/tmp/nvr",
+               "retention_days":14,"alerts":{},"oidc":{},"scan_networks":""}
+        orig = (app.load_config, app.save_config, app._tcp_open,
+                app.discover_onvif, app.discover_mdns, app.scan_subnet,
+                app.fetch_identity, app.lan_cidr)
+        for name, fn in zip(("load_config","save_config","_tcp_open",
+                "discover_onvif","discover_mdns","scan_subnet",
+                "fetch_identity","lan_cidr"), orig):
+            self.addCleanup(lambda n=name,f=fn: setattr(app,n,f))
+        app.load_config = lambda: cfg
+        app.save_config = lambda c: None
+        app.discover_onvif = lambda timeout=3.0: []
+        app.discover_mdns = lambda timeout=2.5: []
+        app.lan_cidr = lambda: "192.168.11.0/24"
+        return cfg, device
+    def test_nvr_refresh_finds_moved_box_by_serial(self):
+        cfg, device = self._nvr_cfg()
+        app._tcp_open = lambda ip, port, timeout=0.6: ip in (
+            "192.168.1.150","192.168.1.151")
+        app.scan_subnet = lambda net: {"ok":True,"devices":[
+            {"ip":"192.168.1.150","source":"scan","ports":[554,37777]},
+            {"ip":"192.168.1.151","source":"scan","ports":[554]}]}
+        app.fetch_identity = lambda ip,*a,**k: (
+            {"serial":"TESTSERIAL1234","manufacturer":"Dahua","model":"NVR"}
+            if ip=="192.168.1.150" else
+            {"serial":"OTHER999","manufacturer":"Dahua","model":"NVR"})
+        r = app.nvr_action({"action":"refresh","id":"nvr1"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["host"], "192.168.1.150")
+        self.assertEqual(r["moved_from"], "192.168.1.108")
+        self.assertEqual(device["host"], "192.168.1.150")
+        for c in cfg["cameras"]:
+            self.assertEqual(c["ip"], "192.168.1.150")
+            self.assertIn("192.168.1.150", c["main_rtsp"])
+            self.assertNotIn("192.168.1.108", c["main_rtsp"])
+        self.assertNotIn("secret", str(r))
+    def test_nvr_refresh_no_identity_asks_user(self):
+        cfg, device = self._nvr_cfg(serial="")
+        app._tcp_open = lambda ip, port, timeout=0.6: ip == "192.168.1.150"
+        app.scan_subnet = lambda net: {"ok":True,"devices":[
+            {"ip":"192.168.1.150","source":"scan","ports":[554,37777]}]}
+        app.fetch_identity = lambda ip,*a,**k: {"serial":"TESTSERIAL1234",
+            "manufacturer":"Dahua","model":"NVR","mac":"aa:bb:cc:00:00:50"}
+        r = app.refresh_nvr("nvr1")
+        self.assertFalse(r["ok"]); self.assertTrue(r["needs_confirmation"])
+        self.assertEqual(device["host"], "192.168.1.108")  # unchanged
+        r2 = app.refresh_nvr("nvr1", apply_host="192.168.1.150")
+        self.assertTrue(r2["ok"], r2)
+        self.assertEqual(device["host"], "192.168.1.150")
+        self.assertEqual(device["identity"]["serial"], "TESTSERIAL1234")
+    def test_nvr_refresh_online_learns_identity(self):
+        cfg, device = self._nvr_cfg(serial="")
+        app._tcp_open = lambda ip, port, timeout=0.6: ip == "192.168.1.108"
+        app.fetch_identity = lambda ip,*a,**k: {"serial":"TESTSERIAL1234",
+            "manufacturer":"Dahua","model":"NVR","mac":"aa:bb:cc:00:00:08"}
+        r = app.refresh_nvr("nvr1")
+        self.assertTrue(r["ok"], r); self.assertIn("online", r["message"])
+        self.assertEqual(device["identity"]["mac"], "aa:bb:cc:00:00:08")
+    def test_nvr_refresh_ui_present(self):
+        for token in ("refreshNvr(this", "↻ Refresh / find new IP",
+                      "applyNvrHost(this", "nvrmsg-"):
             self.assertIn(token, app.PAGE)

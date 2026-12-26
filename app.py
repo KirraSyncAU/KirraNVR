@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.10"
+VERSION = "0.2.11"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -279,6 +279,9 @@ def nvr_action(data):
                 if mode=="off": stop_recording(c["id"])
         save_config(cfg)
         return {"ok":True,"message":f"{device['name']}: recording {'on' if mode=='always' else 'off'} for {n} channel(s)."}
+    if act == "refresh":
+        return refresh_nvr(data.get("id",""),
+                           (data.get("apply_host") or "").strip())
     if act == "delete":
         device = next((d for d in cfg.get("nvrs",[]) if d["id"]==data.get("id")), None)
         if not device: return {"ok":False,"error":"NVR not found"}
@@ -686,9 +689,9 @@ def probe_camera(cam, ip=None):
     port_m = re.search(r"://(?:[^@/]+@)?[^:/]+:(\d+)", cam.get("main_rtsp",""))
     rtsp_port = int(port_m.group(1)) if port_m else 554
     rtsp_ok, _ = _rtsp_options(ip, rtsp_port) if _tcp_open(ip, rtsp_port, 1.0) else (False,"")
-    ident = fetch_identity(ip, cam.get("username",""), cam.get("password",""),
-                           uuid=(cam.get("identity") or {}).get("onvif_uuid","")
-                           if ip == camera_ip(cam) else "")
+    # Never echo the stored UUID back as "found" — identity must come
+    # from the device actually answering at this IP (DHCP impostor check).
+    ident = fetch_identity(ip, cam.get("username",""), cam.get("password",""))
     return {"online": bool(rtsp_ok or ident.get("serial") or ident.get("model")),
             "rtsp": rtsp_ok, "ip": ip, "identity": ident}
 
@@ -746,9 +749,10 @@ def refresh_camera(cam_id, apply_ip=""):
     stored = cam.get("identity") or {}
     found_here = probe["identity"] or {}
     # A different camera may have taken the old IP (DHCP reuse).
-    impostor = bool(probe["online"] and stored.get("serial")
-                    and found_here.get("serial")
-                    and stored["serial"].lower() != found_here["serial"].lower())
+    impostor = bool(probe["online"] and any(
+        stored.get(k) and found_here.get(k)
+        and str(stored[k]).lower() != str(found_here[k]).lower()
+        for k in ("serial","mac","onvif_uuid")))
     if probe["online"] and not impostor:
         merged = dict(stored)
         for k, v in found_here.items():
@@ -836,6 +840,147 @@ def refresh_cameras(data):
     online = sum(1 for r in results if r.get("online"))
     return {"ok": True, "results": results,
             "message": f"Refreshed {len(results)} camera(s): {online} online."}
+
+def _nvr_stored_identity(device):
+    ident = dict(device.get("identity") or {})
+    if device.get("serial") and not ident.get("serial"):
+        ident["serial"] = device["serial"]
+    return ident
+
+def _apply_nvr_host(cfg, device, new_host, ident):
+    old = device["host"]
+    device["host"] = new_host
+    merged = dict(device.get("identity") or {})
+    for k, v in (ident or {}).items():
+        if v: merged[k] = v
+    device["identity"] = merged
+    restarted = 0
+    for c in cfg["cameras"]:
+        if c.get("source_nvr") != device["id"]: continue
+        for key in ("main_rtsp","sub_rtsp","snapshot_url"):
+            c[key] = replace_url_host(c.get(key,""), old, new_host)
+        c["ip"] = new_host
+        if c["id"] in RECORDERS and RECORDERS[c["id"]].poll() is None and not DEMO:
+            stop_recording(c["id"])
+            if start_recording(c, cfg, force=True).get("ok"): restarted += 1
+    save_config(cfg)
+    return old, restarted
+
+def refresh_nvr(device_id, apply_host=""):
+    """Other-brand NVR (Dahua etc.) DHCP recovery: probe its host; if it
+    moved, scan its old network + LAN + scan networks and re-point the
+    device and every channel camera. Auto-apply only on a unique strong
+    identity match (serial/MAC/ONVIF UUID); otherwise candidates are
+    offered for confirmation. A DDNS hostname needs no scan — DNS
+    follows the box — so it is probe-only."""
+    cfg = load_config()
+    device = next((d for d in cfg.get("nvrs",[]) if d["id"]==device_id), None)
+    if not device: return {"ok":False,"error":"NVR not found"}
+    host = device["host"]
+    if DEMO:
+        return {"ok":True,"online":True,"host":host,
+                "message":f"✅ {device['name']} is online at {host} (demo)"}
+    stored = _nvr_stored_identity(device)
+    def probe(h):
+        tcp = _tcp_open(h, device["port"], 1.5)
+        ident = fetch_identity(h, device.get("username",""),
+                               device.get("password","")) if tcp else {}
+        return tcp, ident
+    if apply_host:
+        tcp, ident = probe(apply_host)
+        if not tcp:
+            return {"ok":False,"error":f"No NVR answering on RTSP port "
+                    f"{device['port']} at {apply_host} — scan again."}
+        old, n = _apply_nvr_host(cfg, device, apply_host, ident)
+        return {"ok":True,"online":True,"host":apply_host,"moved_from":old,
+                "message":(f"✅ {device['name']} moved {old} → {apply_host}; "
+                           f"all channel cameras updated"
+                           + (f", {n} recorder(s) restarted." if n else ".")),
+                "nvr": public_nvr(device, cfg)}
+    tcp, ident = probe(host)
+    impostor = bool(tcp and any(stored.get(k) and ident.get(k)
+        and str(stored[k]).lower() != str(ident[k]).lower()
+        for k in ("serial","mac","onvif_uuid")))
+    if tcp and not impostor:
+        merged = dict(device.get("identity") or {})
+        for k, v in ident.items():
+            if v: merged[k] = v
+        device["identity"] = merged; save_config(cfg)
+        return {"ok":True,"online":True,"host":host,
+                "message":f"✅ {device['name']} is online at {host}:{device['port']}",
+                "nvr": public_nvr(device, cfg)}
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return {"ok":False,"online":False,"error":(
+            f"⚠️ {device['name']} not answering at {host}:{device['port']}. "
+            "That is a hostname/DDNS name, so there is no IP to scan for — "
+            "check the box is on, RTSP is enabled, and the VPN/DDNS/"
+            "port-forward to that house is up.")}
+    used = {camera_ip(c) for c in cfg["cameras"]
+            if c.get("source_nvr") != device["id"]}
+    used |= {d["host"] for d in cfg.get("nvrs",[]) if d["id"] != device["id"]}
+    candidates = {}
+    def consider(ip, onvif=None):
+        if not ip or ip == host or ip in used or ip in candidates: return
+        if not _tcp_open(ip, device["port"], 0.8): return
+        onvif = onvif or {}
+        ident = fetch_identity(ip, device.get("username",""),
+                               device.get("password",""),
+                               xaddrs=onvif.get("xaddrs"),
+                               uuid=onvif.get("uuid",""),
+                               hardware=onvif.get("hardware",""))
+        strong, score, reasons = identity_match(stored, ident)
+        candidates[ip] = {"ip":ip,"identity":ident,"strong":strong,
+                          "score":score,"reasons":reasons}
+    for dev in discover_onvif() + discover_mdns():
+        consider(dev.get("ip",""), dev.get("onvif"))
+    if not any(c["strong"] for c in candidates.values()):
+        cidrs = []
+        for base in (host, lan_cidr().split("/")[0]):
+            try:
+                net = str(ipaddress.ip_network(base + "/24", strict=False))
+                if net not in cidrs: cidrs.append(net)
+            except ValueError: pass
+        extra, _err = parse_cidrs(cfg.get("scan_networks") or "")
+        for net in extra:
+            if net not in cidrs: cidrs.append(net)
+        for net in cidrs:
+            for dev in scan_subnet(net).get("devices", []):
+                consider(dev.get("ip",""), dev.get("onvif"))
+    strong = [c for c in candidates.values() if c["strong"]]
+    if len(strong) == 1:
+        hit = strong[0]
+        old, n = _apply_nvr_host(cfg, device, hit["ip"], hit["identity"])
+        return {"ok":True,"online":True,"host":hit["ip"],"moved_from":old,
+                "message":(f"✅ {device['name']} found at new IP {hit['ip']} "
+                           f"(matched by {' + '.join(hit['reasons'])}) — "
+                           f"updated from {old}, all channels back online"
+                           + (f", {n} recorder(s) restarted." if n else ".")),
+                "nvr": public_nvr(device, cfg)}
+    if len(strong) > 1:
+        return {"ok":False,"online":False,
+                "error":"More than one device matches this NVR's identity — "
+                        "not guessing. Check for a duplicate/cloned box, "
+                        "then refresh again.",
+                "candidates":[_public_candidate(c) for c in strong]}
+    likely = sorted(candidates.values(), key=lambda c: -c["score"])[:6]
+    why = ("a different device is now on the old IP" if impostor
+           else f"no answer at {host}")
+    if likely:
+        return {"ok":False,"online":False,"needs_confirmation":True,
+                "error":(f"⚠️ {device['name']} lost ({why}). Found "
+                         f"{len(likely)} possible device(s) answering on "
+                         f"RTSP port {device['port']} — confirm which one "
+                         "is it and KirraNVR will remember its serial/MAC "
+                         "so next time is automatic."),
+                "candidates":[_public_candidate(c) for c in likely]}
+    return {"ok":False,"online":False,"error":(
+        f"⚠️ {device['name']} lost ({why}) and no matching device was "
+        "found on the scanned networks. Check power/cable and that RTSP "
+        "is enabled; if it moved to another network, add that network "
+        "under Add camera scan networks and refresh again. A DHCP "
+        "reservation for the NVR on its router stops this happening.")}
 
 # ---------------------------------------------------------------- recording quality
 RECORD_QUALITIES = {
@@ -1794,6 +1939,20 @@ async function addNvr(btn){btn.disabled=true;btn.textContent='➕ Adding…';
 async function delNvr(id,name){if(await confirmDlg('Remove '+name+' and its channel cameras? Recordings are kept.','Remove NVR')){
  const r=await api('/api/nvrs',{action:'delete',id});notify(r);load();}}
 async function nvrRecord(id,mode){const r=await api('/api/nvrs',{action:'record_all',id,record_mode:mode});notify(r);load();}
+async function refreshNvr(btn,id){const msg=document.getElementById('nvrmsg-'+id);
+ btn.disabled=true;btn.textContent='↻ Checking…';
+ if(msg)msg.textContent='Checking this NVR — if its IP changed (DHCP), scanning for the same serial/MAC…';
+ const r=await api('/api/nvrs',{action:'refresh',id});
+ btn.disabled=false;btn.textContent='↻ Refresh / find new IP';
+ if(r.ok){toast(r.message);load();return;}
+ toast(r.error||'NVR not found','err');
+ if(msg&&r.candidates&&r.candidates.length){
+  msg.innerHTML='Is one of these your NVR?<br>'+r.candidates.map(x=>
+   `<span class=row><b>${esc(x.ip)}</b><span>${esc([x.manufacturer,x.model].filter(Boolean).join(' '))}${x.serial?' · S/N '+esc(x.serial):''}${x.mac?' · MAC '+esc(x.mac):''}</span>`+
+   `<button class=ghost onclick="applyNvrHost(this,'${id}','${esc(x.ip)}')">✅ This is it — use ${esc(x.ip)}</button></span>`).join('');}
+ else if(msg)msg.textContent=r.error||'';}
+async function applyNvrHost(btn,id,host){btn.disabled=true;btn.textContent='Applying…';
+ const r=await api('/api/nvrs',{action:'refresh',id,apply_host:host});notify(r);if(r.ok)load();}
 function renderNvrs(){
  const sel=$('#nvrBrand'),cur=sel.value;
  sel.innerHTML=nvrBrands.map(b=>`<option value="${b.id}">${esc(b.brand)}</option>`).join('');
@@ -1802,10 +1961,11 @@ function renderNvrs(){
   <div class=row><b>🗄️ ${esc(d.name)}</b><span class=muted>${esc(d.brand)} · ${esc(d.host)}:${d.port}
   · ${d.channels} channel(s)${d.serial_masked?' · S/N '+esc(d.serial_masked):''}</span>
   <span style=flex:1></span>
+  <button class=ghost onclick="refreshNvr(this,'${d.id}')">↻ Refresh / find new IP</button>
   <button class=ghost onclick="nvrRecord('${d.id}','always')">🔴 Record all</button>
   <button class=ghost onclick="nvrRecord('${d.id}','off')">👁️ View only</button>
   <button class=danger onclick="delNvr('${d.id}','${esc(d.name)}')">Remove</button></div>
-  <div class=muted>${esc(d.note)}</div>
+  <div class=muted>${esc(d.note)}</div><div class=muted id=nvrmsg-${d.id}></div>
   <div class="grid c4" style="margin-top:10px">${d.channel_cameras.map(c=>`<div>
    <img class=thumb src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt="">
    <div class=row><b>${esc(c.name)}</b><span class=muted>${c.recording?'🔴 recording':'⚪ not recording'}</span>
@@ -2485,6 +2645,63 @@ def _auto_recover(cam):
     except Exception:
         pass
 
+def _auto_recover_nvr(device):
+    try:
+        r = refresh_nvr(device["id"])
+        if r.get("moved_from"):
+            print(f"KirraNVR: {device['name']} recovered at {r['host']} (was {r['moved_from']})")
+    except Exception:
+        pass
+
+_IDENTITY_LEARN = {}
+def _learn_identity(cam):
+    """Learn serial/MAC/UUID while the camera is reachable, so a later
+    DHCP move can be recognised automatically. Cameras added before
+    identity existed (or when ONVIF was off) otherwise have nothing
+    strong to match against."""
+    try:
+        ip = camera_ip(cam)
+        if not ip: return
+        ident = fetch_identity(ip, cam.get("username",""), cam.get("password",""))
+        if not (ident.get("serial") or ident.get("mac") or ident.get("model")):
+            return
+        cfg = load_config()
+        cur = next((c for c in cfg["cameras"] if c["id"] == cam["id"]), None)
+        if not cur or camera_ip(cur) != ip: return  # moved meanwhile
+        merged = dict(cur.get("identity") or {})
+        changed = False
+        for k, v in ident.items():
+            if v and merged.get(k) != v:
+                # Never overwrite a stored strong identity with a
+                # different one — that would be a different camera.
+                if k in ("serial","mac","onvif_uuid") and merged.get(k):
+                    continue
+                merged[k] = v; changed = True
+        if changed:
+            cur["identity"] = merged; save_config(cfg)
+    except Exception:
+        pass
+
+_AUTO_PROBE = {}
+def _auto_probe(cam):
+    """View-only cameras have no failing recorder to trigger recovery,
+    so probe them occasionally; if lost and a strong identity is
+    stored, run the same scan-and-reconnect as a manual Refresh."""
+    try:
+        probe = probe_camera(cam)
+        stored = cam.get("identity") or {}
+        found = probe["identity"] or {}
+        impostor = bool(probe["online"] and any(
+            stored.get(k) and found.get(k)
+            and str(stored[k]).lower() != str(found[k]).lower()
+            for k in ("serial","mac","onvif_uuid")))
+        if probe["online"] and not impostor:
+            _learn_identity(cam); return
+        if any(stored.get(k) for k in ("serial","mac","onvif_uuid")):
+            _auto_recover(cam)
+    except Exception:
+        pass
+
 def scheduler_loop():
     while True:
         try:
@@ -2506,6 +2723,38 @@ def scheduler_loop():
                     _AUTO_REFRESH[cam["id"]] = time.time()
                     threading.Thread(target=_auto_recover, args=(dict(cam),),
                                      daemon=True).start()
+                # Learn identity while reachable (hourly until a serial
+                # or UUID is stored; MAC alone only matches on-subnet).
+                if (not DEMO and not cam.get("source_nvr")
+                        and cam.get("enabled", True)
+                        and not ((cam.get("identity") or {}).get("serial")
+                                 or (cam.get("identity") or {}).get("onvif_uuid"))
+                        and time.time() - _IDENTITY_LEARN.get(cam["id"], 0) > 3600):
+                    _IDENTITY_LEARN[cam["id"]] = time.time()
+                    threading.Thread(target=_learn_identity, args=(dict(cam),),
+                                     daemon=True).start()
+                # View-only camera: probe every 10 minutes so a DHCP
+                # move is still found and reconnected automatically.
+                if (not DEMO and not cam.get("source_nvr")
+                        and cam.get("enabled", True) and not should_record(cam)
+                        and time.time() - _AUTO_PROBE.get(cam["id"], 0) > 600):
+                    _AUTO_PROBE[cam["id"]] = time.time()
+                    threading.Thread(target=_auto_probe, args=(dict(cam),),
+                                     daemon=True).start()
+            # Other-brand NVR whose channels are failing: same DHCP
+            # scan-and-reconnect for the whole box, every 10 minutes.
+            if not DEMO:
+                for device in cfg.get("nvrs", []):
+                    chans = [c for c in cfg["cameras"]
+                             if c.get("source_nvr") == device["id"]
+                             and should_record(c)]
+                    if (chans and all(record_health(c).get("state") == "error"
+                                      for c in chans)
+                            and time.time() - _AUTO_REFRESH.get(device["id"], 0) > 600):
+                        _AUTO_REFRESH[device["id"]] = time.time()
+                        threading.Thread(target=_auto_recover_nvr,
+                                         args=(dict(device),),
+                                         daemon=True).start()
             apply_retention(cfg); cleanup_empty_recordings(cfg)
         except Exception:
             pass
