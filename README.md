@@ -38,7 +38,7 @@ LAN claiming admin on an existing install.
   with main/sub stream URLs, confidence score and setup notes.
 - **➕ One-click add** — pick a suggestion, enter camera username/password,
   Test stream, done. No YAML, no RTSP path hunting.
-- **📺 Live view wall** — drag tiles to arrange, 1×1–4×4 layouts (saved), snapshots + live MJPEG, PTZ controls ready (ONVIF PTZ phase 2).
+- **📺 Live view wall** — drag tiles to arrange, 1×1–8×8 plus 6×4, 8×4 and custom columns×rows layouts with paging (saved), snapshots + live MJPEG, PTZ controls ready (ONVIF PTZ phase 2).
 - **🗄️ Other NVRs** — already own a Dahua/Amcrest, Hikvision, Reolink,
   Uniview or generic RTSP NVR (e.g. at your parents' house)? Add it in its
   own tab: brand, reachable host/IP/DDNS, RTSP port, username/password and

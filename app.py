@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.11"
+VERSION = "0.2.12"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -1268,10 +1268,17 @@ def alerts_list(cfg=None):
     cfg=cfg or load_config()
     if DEMO: return demo_alerts()
     return cfg.get("alerts_log",[])
-def save_layout(order, cols=2):
+def save_layout(order, cols=2, rows=0):
     cfg=load_config(); ids=[c["id"] for c in cfg["cameras"]]
     order=[i for i in order if i in ids]+[i for i in ids if i not in order]
-    cfg["layout"]={"order":order,"cols":max(1,min(8,int(cols)))}
+    try: cols=int(cols)
+    except (TypeError,ValueError): cols=2
+    try: rows=int(rows)
+    except (TypeError,ValueError): rows=0
+    # cols x rows wall (e.g. 6x4, 8x4, custom). rows=0 = all cameras,
+    # rows flow; rows>0 = that many rows per page with paging.
+    cfg["layout"]={"order":order,"cols":max(1,min(12,cols)),
+                   "rows":max(0,min(12,rows))}
     cfg["cameras"].sort(key=lambda c: order.index(c["id"]))
     save_config(cfg); return {"ok":True,"layout":cfg["layout"]}
 def ptz_action(cam_id, direction):
@@ -1698,7 +1705,8 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .grid.c8{grid-template-columns:repeat(8,1fr)}
 .grid.c5 .cam,.grid.c6 .cam,.grid.c8 .cam{padding:8px;margin:0}
 .grid.c6 .cam,.grid.c8 .cam{font-size:12px}.grid.c6 .muted,.grid.c8 .muted{font-size:11px}
-.grid.c6 .ptz,.grid.c8 .ptz{display:none}
+.grid.c6 .ptz,.grid.c8 .ptz,.grid.compact .ptz{display:none}
+.grid.compact .cam{padding:8px;margin:0;font-size:12px}.grid.compact .muted{font-size:11px}.grid.compact button{padding:6px 8px;font-size:12px}
 .grid.c5 button,.grid.c6 button,.grid.c8 button{padding:6px 8px;font-size:12px}
 .preview{position:relative}.preview img{display:block}
 .preview .refreshIcon{position:absolute;top:8px;right:8px;width:38px;height:38px;border-radius:50%;
@@ -1708,7 +1716,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .preview .reconnect{position:absolute;left:50%;top:62%;transform:translate(-50%,-50%);z-index:2;
  background:#e8b64c;color:#17102b;box-shadow:0 4px 16px rgba(0,0,0,.55);white-space:nowrap}
 .offlineBadge{color:#ff9a9a;font-weight:700}
-@media(max-width:1100px){.grid.c6,.grid.c8{grid-template-columns:repeat(4,1fr)}}
+@media(max-width:1100px){.grid.c6,.grid.c8{grid-template-columns:repeat(4,1fr)!important}}
 @media(max-width:760px){.grid{grid-template-columns:1fr!important}}
 .cam{cursor:grab}.cam.drag{opacity:.45;outline:2px dashed #e8b64c}.cam img,.thumb{width:100%;border-radius:10px;background:#000;aspect-ratio:16/9;object-fit:cover}
 .muted{color:#cbbcff;font-size:13px}.conf{color:#7ee787;font-weight:700}
@@ -1753,9 +1761,15 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <section class="tabpane on" id=pane-live>
 <div class=row><h2 style=margin:6px 0>Live view</h2><span class=muted>Drag tiles to arrange your wall</span>
 <span style=flex:1></span><button class=ghost onclick=refreshAll(this)>↻ Refresh all</button><label>Layout</label>
-<select id=cols onchange=setCols(this.value)><option value=1>1 × 1</option><option value=2 selected>2 × 2</option>
-<option value=3>3 × 3</option><option value=4>4 × 4</option><option value=5>5 × 5</option>
-<option value=6>6 × 6</option><option value=8>8 × 8</option></select></div>
+<select id=cols onchange=setLayoutPreset(this.value)><option value="1x1">1 × 1</option><option value="2x2" selected>2 × 2</option>
+<option value="3x3">3 × 3</option><option value="4x4">4 × 4</option><option value="5x5">5 × 5</option>
+<option value="6x4">6 × 4</option><option value="6x6">6 × 6</option><option value="8x4">8 × 4</option>
+<option value="8x8">8 × 8</option><option value="custom">Custom…</option></select>
+<span id=customGrid style=display:none><input id=gridCols type=number min=1 max=12 value=4 style=width:56px title="Columns"> ×
+<input id=gridRows type=number min=0 max=12 value=3 style=width:56px title="Rows per page (0 = all)">
+<button class=ghost onclick=applyCustomGrid()>Apply</button></span></div>
+<div class=row id=gridPager style=display:none><button class=ghost onclick=gridPage(-1)>‹ Prev</button>
+<span class=muted id=gridPageInfo></span><button class=ghost onclick=gridPage(1)>Next ›</button></div>
 <div class="grid c2" id=live></div></section>
 
 <section class=tabpane id=pane-add>
@@ -1912,9 +1926,28 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  ['rec','alertcfg','about'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 function wizStep(n){document.querySelectorAll('#wizSteps .step').forEach((e,i)=>{
  e.className='step'+(i<n-1?' done':i==n-1?' on':'');});}
-function setCols(v){$('#live').className='grid c'+v;saveLayout();}
-async function saveLayout(){const order=[...document.querySelectorAll('#live .cam')].map(e=>e.dataset.id);
- await api('/api/layout',{order,cols:+$('#cols').value});}
+let gridCols=2,gridRows=0,gridPageNo=0;
+function gridPerPage(){return gridRows>0?gridCols*gridRows:0;}
+function applyGrid(){const el=$('#live');el.className='grid'+(gridCols>=5?' compact':'');
+ el.style.gridTemplateColumns='repeat('+gridCols+',1fr)';
+ const per=gridPerPage(),pages=per?Math.max(1,Math.ceil(cams.length/per)):1;
+ if(gridPageNo>=pages)gridPageNo=pages-1;if(gridPageNo<0)gridPageNo=0;
+ $('#gridPager').style.display=pages>1?'flex':'none';
+ $('#gridPageInfo').textContent='Page '+(gridPageNo+1)+' of '+pages+' · '+per+' cameras per page ('+gridCols+' × '+gridRows+')';}
+function setLayoutPreset(v){if(v=='custom'){$('#customGrid').style.display='inline';
+  $('#gridCols').value=gridCols;$('#gridRows').value=gridRows;return;}
+ $('#customGrid').style.display='none';const[a,b]=v.split('x').map(Number);
+ gridCols=a;gridRows=b;gridPageNo=0;applyGrid();renderLive();saveLayout();}
+function applyCustomGrid(){gridCols=Math.max(1,Math.min(12,+$('#gridCols').value||2));
+ gridRows=Math.max(0,Math.min(12,+$('#gridRows').value||0));gridPageNo=0;
+ applyGrid();renderLive();saveLayout();}
+function gridPage(d){gridPageNo+=d;applyGrid();renderLive();}
+async function saveLayout(){const pageIds=[...document.querySelectorAll('#live .cam')].map(e=>e.dataset.id);
+ const per=gridPerPage();let order=cams.map(c=>c.id);
+ if(per&&pageIds.length){const start=gridPageNo*per;
+  order=order.slice(0,start).concat(pageIds,order.slice(start+pageIds.length));}
+ else if(pageIds.length)order=pageIds;
+ await api('/api/layout',{order,cols:gridCols,rows:gridRows});}
 function ptzHtml(id){const b=(d,t)=>`<button class=ghost title="PTZ ${d} (phase 2)" onclick="ptz('${id}','${d}')">${t}</button>`;
  return `<div class=ptz>${b('zoom-out','−')}${b('up','▲')}${b('zoom-in','+')}${b('left','◀')}${b('home','⌂')}${b('right','▶')}<span></span>${b('down','▼')}<span></span></div>`;}
 async function ptz(id,d){const r=await api('/api/ptz',{id,direction:d});notify(r);}
@@ -1972,13 +2005,9 @@ function renderNvrs(){
    <a href="/api/cameras/${c.id}/live" target=_blank><button class=ghost>▶ Live</button></a></div></div>`).join('')
    ||'<p class=muted>No channel cameras (removed individually?). Remove and re-add this NVR to restore them.</p>'}</div></div>`).join('')
   :'<div class=card class=muted>No other NVRs yet — add your Dahua/Hikvision above. 👆</div>';}
-async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
- $('#who').textContent=s.user||'';renderNvrs();
- $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;
- $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
- const cols=(s.layout&&s.layout.cols)||2;$('#cols').value=cols;
- $('#live').className='grid c'+cols;
- $('#live').innerHTML=cams.length?cams.map(c=>{const off=c.record_health&&c.record_health.state=='error';
+function renderLive(){
+ const per=gridPerPage();const shown=per?cams.slice(gridPageNo*per,(gridPageNo+1)*per):cams;
+ $('#live').innerHTML=shown.length?shown.map(c=>{const off=c.record_health&&c.record_health.state=='error';
   return `<div class="card cam" draggable=true data-id="${c.id}">
   <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${c.source_nvr?'🗄️ '+esc(c.nvr_name)+' · ':''}${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span></div>
   <div class=muted>${identLine(c)}</div><div class=muted id=cammsg-${c.id}></div>
@@ -2000,6 +2029,17 @@ async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs
   el.ondragstart=()=>el.classList.add('drag');el.ondragend=()=>{el.classList.remove('drag');saveLayout();};
   el.ondragover=e=>{e.preventDefault();const drag=document.querySelector('.cam.drag');
    if(drag&&drag!=el)el.parentNode.insertBefore(drag,el);};});
+}
+async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
+ $('#who').textContent=s.user||'';renderNvrs();
+ $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;
+ $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
+ gridCols=(s.layout&&s.layout.cols)||2;gridRows=(s.layout&&s.layout.rows)||0;
+ const preset=gridCols+'x'+gridRows;
+ if([...$('#cols').options].some(o=>o.value==preset)){$('#cols').value=preset;$('#customGrid').style.display='none';}
+ else{$('#cols').value='custom';$('#customGrid').style.display='inline';
+  $('#gridCols').value=gridCols;$('#gridRows').value=gridRows;}
+ applyGrid();renderLive();
  $('#camSettings').innerHTML=cams.map(c=>`<div class=card><b>${esc(c.name)}</b>
   <div class=row><label>Record</label><select id=mode-${c.id}>
    ${['always','schedule','motion','off'].map(m=>`<option ${c.record_mode==m?'selected':''}>${m}</option>`).join('')}</select>
@@ -2419,7 +2459,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json({"user":self.session().get("username"),
                 "cameras":[public_camera(c) for c in cfg["cameras"]],
                 "storage_path":cfg["storage_path"],"retention_days":cfg["retention_days"],
-                "setup":setup_state(cfg),"alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2}),"brands":[p["brand"] for p in PROFILES],
+                "setup":setup_state(cfg),"alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2,"rows":0}),"brands":[p["brand"] for p in PROFILES],
                 "nvrs":[public_nvr(d,cfg) for d in cfg.get("nvrs",[])],
                 "nvr_brands":[{"id":p["id"],"brand":p["brand"],"note":p["note"]} for p in NVR_PROFILES],
                 "version":VERSION,"demo":DEMO})
@@ -2589,7 +2629,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/cameras": return self.send_json(camera_action(data))
         if path == "/api/nvrs": return self.send_json(nvr_action(data))
         if path == "/api/cameras/refresh": return self.send_json(refresh_cameras(data))
-        if path == "/api/layout": return self.send_json(save_layout(data.get("order",[]),data.get("cols",2)))
+        if path == "/api/layout": return self.send_json(save_layout(data.get("order",[]),data.get("cols",2),data.get("rows",0)))
         if path == "/api/ptz": return self.send_json(ptz_action(data.get("id",""),data.get("direction","")))
         if path == "/api/summary": return self.send_json(start_day_summary(data))
         if path == "/api/alerts": return self.send_json(alerts_list())

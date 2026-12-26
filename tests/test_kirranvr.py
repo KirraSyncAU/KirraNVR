@@ -107,10 +107,23 @@ class UxTests(unittest.TestCase):
         self.assertTrue(r["ok"]); self.assertEqual(r["layout"]["cols"],3)
         for cols in (5,6,8):
             self.assertEqual(app.save_layout(list(reversed(ids)),cols)["layout"]["cols"],cols)
-        self.assertEqual(app.save_layout(list(reversed(ids)),99)["layout"]["cols"],8)
-        for token in ("5 × 5","6 × 6","8 × 8",".grid.c8",".grid.c6",".grid.c5"):
+        self.assertEqual(app.save_layout(list(reversed(ids)),99)["layout"]["cols"],12)
+        # Rectangular + custom walls: 6x4, 8x4, any cols x rows.
+        for cols,rows in ((6,4),(8,4),(7,3),(12,12),(4,0)):
+            lay=app.save_layout(ids,cols,rows)["layout"]
+            self.assertEqual((lay["cols"],lay["rows"]),(cols,rows))
+        lay=app.save_layout(ids,99,99)["layout"]
+        self.assertEqual((lay["cols"],lay["rows"]),(12,12))
+        lay=app.save_layout(ids,"x","y")["layout"]
+        self.assertEqual((lay["cols"],lay["rows"]),(2,0))
+        for token in ("5 × 5","6 × 6","8 × 8","6 × 4","8 × 4","Custom…",
+                      "customGrid","gridCols","gridRows","applyCustomGrid()",
+                      "setLayoutPreset(this.value)","gridPager","gridPage(-1)",
+                      "cameras per page","renderLive()",".grid.c8",".grid.compact"):
             self.assertIn(token, app.PAGE)
+        app.save_layout(list(reversed(ids)),6,4)
         self.assertEqual([c["name"] for c in app.load_config()["cameras"]],["B","A"])
+        self.assertEqual(app.load_config()["layout"]["rows"],4)
         self.assertTrue(app.ptz_action(ids[0],"up")["placeholder"])
         self.assertFalse(app.ptz_action(ids[0],"spin")["ok"])
     def test_alerts_timeline_page(self):
