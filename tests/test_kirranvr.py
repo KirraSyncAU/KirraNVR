@@ -105,6 +105,11 @@ class UxTests(unittest.TestCase):
         ids=[c["id"] for c in app.load_config()["cameras"]]
         r=app.save_layout(list(reversed(ids)),3)
         self.assertTrue(r["ok"]); self.assertEqual(r["layout"]["cols"],3)
+        for cols in (5,6,8):
+            self.assertEqual(app.save_layout(list(reversed(ids)),cols)["layout"]["cols"],cols)
+        self.assertEqual(app.save_layout(list(reversed(ids)),99)["layout"]["cols"],8)
+        for token in ("5 × 5","6 × 6","8 × 8",".grid.c8",".grid.c6",".grid.c5"):
+            self.assertIn(token, app.PAGE)
         self.assertEqual([c["name"] for c in app.load_config()["cameras"]],["B","A"])
         self.assertTrue(app.ptz_action(ids[0],"up")["placeholder"])
         self.assertFalse(app.ptz_action(ids[0],"spin")["ok"])
@@ -491,7 +496,10 @@ class CameraIdentityRefreshTests(unittest.TestCase):
     def test_refresh_ui_present(self):
         for token in ("↻ Refresh all", "refreshCam(this", "identLine(c)",
                       "applyIp(this", "/api/cameras/refresh",
-                      "same serial/MAC"):
+                      "same serial/MAC",
+                      # disconnected cam: refresh icon on the preview itself
+                      "refreshIcon", "↻ Refresh / reconnect",
+                      "🔴 Disconnected", "class=preview"):
             self.assertIn(token, app.PAGE)
 
 class OtherNvrTests(unittest.TestCase):

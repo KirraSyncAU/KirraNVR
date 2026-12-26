@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.9"
+VERSION = "0.2.10"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -1126,7 +1126,7 @@ def alerts_list(cfg=None):
 def save_layout(order, cols=2):
     cfg=load_config(); ids=[c["id"] for c in cfg["cameras"]]
     order=[i for i in order if i in ids]+[i for i in ids if i not in order]
-    cfg["layout"]={"order":order,"cols":max(1,min(4,int(cols)))}
+    cfg["layout"]={"order":order,"cols":max(1,min(8,int(cols)))}
     cfg["cameras"].sort(key=lambda c: order.index(c["id"]))
     save_config(cfg); return {"ok":True,"layout":cfg["layout"]}
 def ptz_action(cam_id, direction):
@@ -1549,6 +1549,21 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .card{background:#241a45;border-radius:14px;padding:16px;margin:12px 0}
 .grid{display:grid;gap:12px}.grid.c1{grid-template-columns:1fr}.grid.c2{grid-template-columns:repeat(2,1fr)}
 .grid.c3{grid-template-columns:repeat(3,1fr)}.grid.c4{grid-template-columns:repeat(4,1fr)}
+.grid.c5{grid-template-columns:repeat(5,1fr)}.grid.c6{grid-template-columns:repeat(6,1fr)}
+.grid.c8{grid-template-columns:repeat(8,1fr)}
+.grid.c5 .cam,.grid.c6 .cam,.grid.c8 .cam{padding:8px;margin:0}
+.grid.c6 .cam,.grid.c8 .cam{font-size:12px}.grid.c6 .muted,.grid.c8 .muted{font-size:11px}
+.grid.c6 .ptz,.grid.c8 .ptz{display:none}
+.grid.c5 button,.grid.c6 button,.grid.c8 button{padding:6px 8px;font-size:12px}
+.preview{position:relative}.preview img{display:block}
+.preview .refreshIcon{position:absolute;top:8px;right:8px;width:38px;height:38px;border-radius:50%;
+ padding:0;font-size:20px;line-height:1;background:rgba(23,16,43,.82);color:#e8b64c;
+ border:1px solid #e8b64c;box-shadow:0 2px 10px rgba(0,0,0,.5);z-index:2}
+.preview .refreshIcon:hover{background:#e8b64c;color:#17102b}
+.preview .reconnect{position:absolute;left:50%;top:62%;transform:translate(-50%,-50%);z-index:2;
+ background:#e8b64c;color:#17102b;box-shadow:0 4px 16px rgba(0,0,0,.55);white-space:nowrap}
+.offlineBadge{color:#ff9a9a;font-weight:700}
+@media(max-width:1100px){.grid.c6,.grid.c8{grid-template-columns:repeat(4,1fr)}}
 @media(max-width:760px){.grid{grid-template-columns:1fr!important}}
 .cam{cursor:grab}.cam.drag{opacity:.45;outline:2px dashed #e8b64c}.cam img,.thumb{width:100%;border-radius:10px;background:#000;aspect-ratio:16/9;object-fit:cover}
 .muted{color:#cbbcff;font-size:13px}.conf{color:#7ee787;font-weight:700}
@@ -1594,7 +1609,8 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <div class=row><h2 style=margin:6px 0>Live view</h2><span class=muted>Drag tiles to arrange your wall</span>
 <span style=flex:1></span><button class=ghost onclick=refreshAll(this)>↻ Refresh all</button><label>Layout</label>
 <select id=cols onchange=setCols(this.value)><option value=1>1 × 1</option><option value=2 selected>2 × 2</option>
-<option value=3>3 × 3</option><option value=4>4 × 4</option></select></div>
+<option value=3>3 × 3</option><option value=4>4 × 4</option><option value=5>5 × 5</option>
+<option value=6>6 × 6</option><option value=8>8 × 8</option></select></div>
 <div class="grid c2" id=live></div></section>
 
 <section class=tabpane id=pane-add>
@@ -1802,17 +1818,23 @@ async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs
  $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
  const cols=(s.layout&&s.layout.cols)||2;$('#cols').value=cols;
  $('#live').className='grid c'+cols;
- $('#live').innerHTML=cams.length?cams.map(c=>`<div class="card cam" draggable=true data-id="${c.id}">
+ $('#live').innerHTML=cams.length?cams.map(c=>{const off=c.record_health&&c.record_health.state=='error';
+  return `<div class="card cam" draggable=true data-id="${c.id}">
   <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${c.source_nvr?'🗄️ '+esc(c.nvr_name)+' · ':''}${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span></div>
   <div class=muted>${identLine(c)}</div><div class=muted id=cammsg-${c.id}></div>
   ${c.record_health&&c.record_health.state=='error'?`<div class=health-err>⚠️ Recording problem: ${esc(c.record_health.last_error)}${c.record_health.retry_in_s?' (retrying automatically)':''}</div>`:''}
-  <img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt="">
+  <div class=preview><img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt=""
+   onerror="this.closest('.preview').classList.add('offline')">
+  <button class=refreshIcon title="Refresh camera — reconnect / find its new IP"
+   aria-label="Refresh ${esc(c.name)}" onclick="refreshCam(this,'${c.id}')">↻</button>
+  ${off?`<button class=reconnect onclick="refreshCam(this,'${c.id}')">↻ Refresh / reconnect</button>`:''}
+  </div>${off?'<div class=offlineBadge>🔴 Disconnected — press ↻ Refresh / reconnect</div>':''}
   <div class=row style="align-items:flex-start"><div class=row>
   <button class=ghost onclick="refreshCam(this,'${c.id}')">↻ Refresh</button>
   <button class=ghost onclick="refreshSnap(this,'${c.id}')">↻ Snapshot</button>
   <a href="/api/cameras/${c.id}/live" target=_blank><button class=ghost>▶ Live</button></a>
   <button class=ghost onclick="rec('${c.id}','${c.recording?'stop':'start'}')">${c.recording?'⏹ Stop':'🔴 Record'}</button>
-  <button class=danger onclick="delCam('${c.id}')">Remove</button></div>${ptzHtml(c.id)}</div></div>`).join('')
+  <button class=danger onclick="delCam('${c.id}')">Remove</button></div>${ptzHtml(c.id)}</div></div>`}).join('')
   :'<div class=card>No cameras yet — open <b>➕ Add camera</b> and press Discover. 👇</div>';
  document.querySelectorAll('#live .cam').forEach(el=>{
   el.ondragstart=()=>el.classList.add('drag');el.ondragend=()=>{el.classList.remove('drag');saveLayout();};
@@ -1924,10 +1946,11 @@ function identLine(c){const i=c.identity||{};const who=[i.manufacturer,i.model].
   i.mac?'MAC '+i.mac:'',i.firmware?'fw '+i.firmware:''].filter(Boolean);
  return bits.length?esc(bits.join(' · ')):'📍 '+esc(c.ip||'')+' · press ↻ Refresh to learn make/model/serial';}
 async function refreshCam(btn,id){const msg=document.getElementById('cammsg-'+id);
- if(btn){btn.disabled=true;btn.textContent='↻ Checking…';}
+ const orig=btn?btn.textContent:'';
+ if(btn){btn.disabled=true;btn.textContent=orig.trim()=='↻'?'…':'↻ Checking…';}
  if(msg)msg.textContent='Checking camera — if it moved, scanning for the same serial/MAC…';
  const r=await api('/api/cameras/refresh',{id});
- if(btn){btn.disabled=false;btn.textContent='↻ Refresh';}
+ if(btn){btn.disabled=false;btn.textContent=orig||'↻ Refresh';}
  if(r.ok){toast(r.message);load();return;}
  toast(r.error||'Camera not found','err');
  if(msg&&r.candidates&&r.candidates.length){
