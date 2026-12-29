@@ -29,27 +29,34 @@ self-signed KirraNVR certificate needs the explicit
 `--insecure`/checkbox opt-in (with a warning) — prefer HTTPS with a
 real certificate or Tailscale.
 
-## Windows (EXE / MSI)
+## Windows (EXE / MSI) — BuildKit, same as KirraBackup/KirraWatch
 
-Releases: Rasel builds and uploads the EXE/MSI — no binaries are
-published from this repo automatically.
+Rasel builds/uploads releases — no binaries auto-published. Unzip
+**`KirraNVRAgent-BuildKit-0.3.0.zip`** anywhere and double-click
+**`Build-All.cmd`**. Missing dependencies install automatically via
+**winget** (Python 3.12, Inno Setup 6, .NET SDK 8, WiX 5.0.2 pinned —
+never WiX 7 fee EULA — and FFmpeg). Outputs, verified with size +
+SHA256 printed:
 
-Build it yourself on Windows:
+- `agent\windows-installer\Output\KirraNVRAgent-Setup-0.3.0.exe`
+- `agent\windows-installer\Output\KirraNVRAgent-0.3.0.msi`
 
-```powershell
-cd agent
-.\build-windows.ps1        # creates dist\KirraNVRAgent.exe (PyInstaller)
-```
+Install as admin (Program Files; config/token/logs in
+`C:\ProgramData\KirraNVRAgent`, upgrade keeps them, uninstall asks
+about deleting data). Post-install ticks checked by default:
+Configure + tray icon. Scheduled task **KirraNVR Agent** at logon
+(only streams if configured + confirmed + enabled); native tray with
+Status / Open KirraNVR / Configure-Detect / Pause-Resume (privacy) /
+Logs / Update check / Restart / Uninstall / Exit. Outbound to
+KirraNVR only (LAN/Tailscale), no inbound firewall rule.
 
-MSI (optional, needs WiX Toolset v4):
+Full steps: [README-BUILD-KIT.md](README-BUILD-KIT.md) and
+[windows-installer/README-BUILD-WINDOWS.md](windows-installer/README-BUILD-WINDOWS.md).
+Rebuild the kit zip with `agent/make-build-kit.sh`.
 
-```powershell
-wix build installer\KirraNVRAgent.wxs -o dist\KirraNVRAgent.msi
-```
-
-The agent detects cameras via DirectShow (ffmpeg `-list_devices`) with
-an OpenCV/MediaFoundation probing fallback. Install ffmpeg and put it
-on `PATH`, or `pip install opencv-python` for capture without ffmpeg.
+The agent detects cameras via DirectShow (ffmpeg `-list_devices`,
+bundled `ffmpeg.exe` when found) with an OpenCV/MediaFoundation
+probing fallback.
 
 ## Linux
 
@@ -59,7 +66,7 @@ python3 agent/kirranvr_agent.py --list
 python3 agent/kirranvr_agent.py --gui
 # or headless:
 python3 agent/kirranvr_agent.py --run --server https://nas:8448 \
-  --token knvr_agent_... --name "Study PC" --location Study --record
+  --token <token-from-kirranvr> --name "Study PC" --location Study --record
 # it asks for confirmation; add --yes only when you mean it
 ```
 
@@ -80,14 +87,19 @@ it, or no frames will arrive.
 
 `--list` · `--gui` · `--run` · `--server` · `--token` · `--device` ·
 `--name` · `--location` · `--record` / `--no-record` · `--fps` ·
-`--insecure` · `--yes` · `--config`
+`--insecure` · `--yes` · `--config` · `--version` · `--status` ·
+`--pause` / `--resume` (pause file, privacy) · `--configure`
 
-Config (including the token) is saved to `~/.kirranvr-agent.json`
-(owner-only permissions where the OS supports it). Delete that file
-and revoke the token in KirraNVR to fully disconnect a computer.
+Config (including the token) is saved to
+`C:\ProgramData\KirraNVRAgent\kirranvr-agent.json` on Windows
+(`~/.kirranvr-agent.json` elsewhere; owner-only where the OS supports
+it), with `kirranvr-agent-paused.json` / `-status.json` beside it for
+the tray (status never contains the token). Delete the config and
+revoke the token in KirraNVR to fully disconnect a computer.
 
-Optional extras: `pip install opencv-python` (capture fallback),
-`pip install pystray pillow` (system-tray icon; the GUI works without).
+Windows tray is the native PowerShell tray in the installer (no
+pystray needed). Optional: `pip install pystray pillow` for a GUI
+tray on Linux/macOS.
 
 ## Honest limits
 

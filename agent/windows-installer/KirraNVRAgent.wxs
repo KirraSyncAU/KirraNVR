@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- KirraNVR Desktop Agent - WiX v5 MSI definition
+     Build:  wix build KirraNVRAgent.wxs -ext WixToolset.UI.wixext -o Output\KirraNVRAgent-0.3.0.msi
+     Silent: msiexec /i KirraNVRAgent-0.3.0.msi /qn SERVER=https://nas:8448 TOKEN=token-here
+     Uninstall: msiexec /x KirraNVRAgent-0.3.0.msi /qn (keeps config; add KIRRA_DELETE_DATA=1 to delete)
+     Outbound only to KirraNVR (LAN/Tailscale): no inbound firewall rule,
+     no port forwarding. Camera streams only after desktop confirmation.
+     Group Policy / Intune / SCCM friendly. Unsigned unless signed. -->
+<?ifndef BundleFfmpeg?><?define BundleFfmpeg=0?><?endif?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="KirraNVR Agent" Manufacturer="KirraSync AU" Version="0.3.0"
+           UpgradeCode="8b1d266f-983f-5503-af02-e1e77f9e3b81" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer KirraNVR Agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="KirraNVR.ico" SourceFile="kirranvr.ico" />
+    <Property Id="ARPPRODUCTICON" Value="KirraNVR.ico" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/KirraSyncAU/KirraNVR" />
+    <Property Id="SERVER" Secure="yes" />
+    <!-- Optional data delete on uninstall: msiexec /x ... KIRRA_DELETE_DATA=1
+         Default keeps config/token for upgrade/clean reinstall. -->
+    <Property Id="KIRRA_DELETE_DATA" Secure="yes" />
+    <Property Id="TOKEN" Secure="yes" Hidden="yes" />
+    <ui:WixUI Id="WixUI_InstallDir" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui" />
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+
+    <StandardDirectory Id="StartupFolder">
+      <Component Id="TrayStartup" Guid="40d9fd66-c127-5472-9697-60a738ab824a">
+        <Shortcut Name="KirraNVR Agent Tray" Target="powershell.exe"
+                  Arguments="-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]KirraNVRAgentTray.ps1&quot;"
+                  Icon="KirraNVR.ico" />
+        <RegistryValue Root="HKLM" Key="Software\KirraSyncAU\KirraNVRAgent"
+                       Name="tray-startup" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="KirraNVRAgent">
+        <Component Id="AgentExe" Guid="67fb456a-0274-5776-9fe0-afa501b7f86f">
+          <File Id="KirraNVRAgentExe" Source="dist\KirraNVRAgent.exe" KeyPath="yes" />
+          <Shortcut Id="ConfigureShortcut" Directory="ProgramMenuFolder" Name="KirraNVR Agent Configure"
+                    Target="[INSTALLFOLDER]KirraNVRAgent.exe"
+                    Arguments="--gui --config &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent.json&quot;"
+                    Icon="KirraNVR.ico" />
+        </Component>
+        <?if $(var.BundleFfmpeg) = 1?>
+        <Component Id="FfmpegExe" Guid="fe19bab4-5b2f-5e21-ab96-d5cc8d929dc4">
+          <File Source="dist\ffmpeg.exe" KeyPath="yes" />
+        </Component>
+        <?endif?>
+        <Component Id="IconFile" Guid="c4148284-0f6f-5870-9ead-e96c78ad7493">
+          <File Source="kirranvr.ico" KeyPath="yes" />
+        </Component>
+        <Component Id="TrayPs1" Guid="7ffd7ae2-81cb-513b-8729-1623bd45114e">
+          <File Source="KirraNVRAgentTray.ps1" KeyPath="yes" />
+          <Shortcut Id="TrayShortcut" Directory="ProgramMenuFolder" Name="KirraNVR Agent Tray"
+                    Target="powershell.exe" Arguments="-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]KirraNVRAgentTray.ps1&quot;" Icon="KirraNVR.ico" />
+          <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                         Name="KirraNVRAgentTray" Type="string"
+                         Value="powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]KirraNVRAgentTray.ps1&quot;" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Config/token/state/pause/logs in ProgramData, users-modify so
+         Configure GUI + tray Pause work without admin. -->
+    <CustomAction Id="CreateDataDir" Directory="INSTALLFOLDER" Execute="deferred"
+                  Impersonate="no" Return="ignore"
+                  ExeCommand="cmd.exe /c mkdir &quot;%ProgramData%\KirraNVRAgent&quot; 2&gt;nul &amp; icacls &quot;%ProgramData%\KirraNVRAgent&quot; /grant *S-1-5-32-545:(OI)(CI)M /T" />
+    <!-- Save server/token when given; camera still needs Configure +
+         confirm on this desktop before anything streams. -->
+    <CustomAction Id="ConfigureAgent" Directory="INSTALLFOLDER" Execute="deferred"
+                  Impersonate="no" Return="ignore"
+                  ExeCommand="&quot;[INSTALLFOLDER]KirraNVRAgent.exe&quot; --configure --server &quot;[SERVER]&quot; --token &quot;[TOKEN]&quot; --config &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent.json&quot;" />
+    <!-- Logon task in the interactive user session (webcam needs it,
+         not SYSTEM). Only streams if configured+confirmed+enabled. -->
+    <CustomAction Id="InstallTask" Directory="INSTALLFOLDER" Execute="deferred"
+                  Impersonate="yes" Return="ignore"
+                  ExeCommand="&quot;[INSTALLFOLDER]KirraNVRAgent.exe&quot; --install-task --config &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent.json&quot;" />
+    <CustomAction Id="RemoveTask" Directory="INSTALLFOLDER" Execute="deferred"
+                  Impersonate="no" Return="ignore"
+                  ExeCommand="schtasks.exe /Delete /TN &quot;KirraNVR Agent&quot; /F" />
+    <!-- Delete config/token+state only on uninstall with KIRRA_DELETE_DATA=1.
+         (WiX v5: no Condition child element under Component - WIX0005;
+         use a conditioned action instead.) -->
+    <CustomAction Id="DeleteDataFiles" Directory="INSTALLFOLDER" Execute="deferred"
+                  Impersonate="no" Return="ignore"
+                  ExeCommand="cmd.exe /c del /q &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent.json&quot; &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent-paused.json&quot; &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent-status.json&quot; &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent-tray.log&quot;" />
+    <CustomAction Id="LaunchTray" Directory="INSTALLFOLDER" Execute="immediate"
+                  Impersonate="yes" Return="ignore"
+                  ExeCommand="powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]KirraNVRAgentTray.ps1&quot;" />
+    <CustomAction Id="KillOldTray" Directory="INSTALLFOLDER" Execute="immediate"
+                  Impersonate="yes" Return="ignore"
+                  ExeCommand="powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command &quot;Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*KirraNVRAgentTray.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }&quot;" />
+    <InstallExecuteSequence>
+      <Custom Action="KillOldTray" Before="InstallInitialize" />
+      <Custom Action="LaunchTray" After="InstallFinalize" Condition="NOT REMOVE AND UILevel &gt; 2" />
+      <Custom Action="CreateDataDir" Before="ConfigureAgent"
+              Condition="NOT REMOVE" />
+      <Custom Action="ConfigureAgent" After="InstallFiles"
+              Condition="NOT Installed AND SERVER AND TOKEN" />
+      <Custom Action="InstallTask" After="ConfigureAgent"
+              Condition="NOT REMOVE" />
+      <Custom Action="RemoveTask" Before="RemoveFiles"
+              Condition="Installed AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="DeleteDataFiles" After="RemoveFiles"
+              Condition="REMOVE=&quot;ALL&quot; AND KIRRA_DELETE_DATA=&quot;1&quot;" />
+    </InstallExecuteSequence>
+
+    <Feature Id="Main" Title="KirraNVR Agent" Level="1">
+      <ComponentRef Id="AgentExe" /><?if $(var.BundleFfmpeg) = 1?><ComponentRef Id="FfmpegExe" /><?endif?><ComponentRef Id="IconFile" /><ComponentRef Id="TrayPs1" /><ComponentRef Id="TrayStartup" />
+    </Feature>
+  </Package>
+</Wix>

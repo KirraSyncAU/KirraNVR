@@ -1,6 +1,6 @@
-# KirraNVR Desktop Agent runs on the Python standard library + ffmpeg.
-# Optional extras:
-# opencv-python   # capture fallback (Windows MediaFoundation probing)
-# pystray         # system-tray icon (with pillow)
-# pillow
-# pyinstaller     # build the Windows EXE (see build-windows.ps1)
+# KirraNVR Desktop Agent runtime deps (installed by the BuildKit build).
+# The agent itself is stdlib + ffmpeg; OpenCV is the capture fallback
+# (Windows MediaFoundation probing) and Pillow supports the GUI tray.
+opencv-python-headless
+pillow
+# Build-only (installed separately by build-windows.ps1): pyinstaller

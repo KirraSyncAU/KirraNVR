@@ -942,3 +942,115 @@ class DesktopAgentClientTests(unittest.TestCase):
         cmd=self.agent.ffmpeg_capture_cmd(
             {"kind":"v4l2","path":"/dev/video2","index":2},5)
         self.assertIn("/dev/video2",cmd)
+
+class DesktopAgentBuildKitTests(unittest.TestCase):
+    """Windows BuildKit mirroring Ashi's KirraBackup/KirraWatch kits."""
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        cls.root = Path(__file__).resolve().parent.parent
+        path = cls.root / "agent" / "kirranvr_agent.py"
+        spec = importlib.util.spec_from_file_location("kirranvr_agent2", path)
+        cls.agent = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.agent)
+
+    def test_pause_status_files_no_token(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "kirranvr-agent.json"
+            cfg = self.agent.load_agent_config(cfg_path)
+            cfg.update(server="https://nas:8448", token="SECRET-TOKEN",
+                       name="Study PC", confirmed=True,
+                       device_id="dshow:HD Webcam")
+            self.agent.save_agent_config(cfg, cfg_path)
+            self.assertFalse(self.agent.is_paused_file(cfg_path))
+            self.agent.set_paused_file(True, cfg_path)
+            self.assertTrue(self.agent.is_paused_file(cfg_path))
+            self.assertEqual(self.agent.pause_file_path(cfg_path).name,
+                             "kirranvr-agent-paused.json")
+            data = self.agent.write_status_file(
+                cfg, self.agent.device_from_id("dshow:HD Webcam"),
+                "paused", cfg_path)
+            self.assertEqual(data["state"], "paused")
+            self.assertEqual(data["server_host"], "nas:8448")
+            self.assertEqual(data["version"], "0.3.0")
+            status_text = self.agent.status_file_path(cfg_path).read_text()
+            self.assertNotIn("SECRET-TOKEN", status_text)
+            self.agent.set_paused_file(False, cfg_path)
+            self.assertFalse(self.agent.is_paused_file(cfg_path))
+
+    def test_config_path_and_device_from_id(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "sub" / "kirranvr-agent.json"
+            cfg = self.agent.load_agent_config(cfg_path)
+            self.agent.save_agent_config(cfg, cfg_path)  # creates parent
+            self.assertTrue(cfg_path.exists())
+            self.assertEqual(self.agent.data_dir_for(cfg_path), cfg_path.parent)
+        dev = self.agent.device_from_id("dshow:USB HD Webcam")
+        self.assertEqual(dev["kind"], "dshow")
+        self.assertEqual(dev["name"], "USB HD Webcam")
+        dev = self.agent.device_from_id("opencv:2")
+        self.assertEqual(dev["index"], 2)
+        dev = self.agent.device_from_id("v4l2:/dev/video2")
+        self.assertEqual(dev["path"], "/dev/video2")
+        self.assertIsNone(self.agent.device_from_id("nope"))
+        self.assertEqual(self.agent.AGENT_VERSION, "0.3.0")
+
+    def test_cli_version_pause_status(self):
+        import io, tempfile
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with redirect_stdout(out):
+            rc = self.agent.main(["--version"])
+        self.assertEqual(rc, 0)
+        self.assertIn("0.3.0", out.getvalue())
+        with tempfile.TemporaryDirectory() as td:
+            cfg = str(Path(td) / "kirranvr-agent.json")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(self.agent.main(["--config", cfg, "--pause"]), 0)
+                self.assertTrue(self.agent.is_paused_file(cfg))
+                self.assertEqual(self.agent.main(["--config", cfg, "--resume"]), 0)
+                self.assertFalse(self.agent.is_paused_file(cfg))
+
+    def test_buildkit_files_and_guards(self):
+        import xml.etree.ElementTree as ET
+        agent = self.root / "agent"
+        wi = agent / "windows-installer"
+        for p in (agent / "Build-All.cmd", agent / "README-BUILD-KIT.md",
+                  agent / "make-build-kit.sh",
+                  wi / "Build-KirraNVRAgent.cmd", wi / "build-windows.ps1",
+                  wi / "KirraNVRAgent.iss", wi / "KirraNVRAgent.wxs",
+                  wi / "KirraNVRAgentTray.ps1",
+                  wi / "README-BUILD-WINDOWS.md", wi / "README.md",
+                  wi / "version.txt", wi / "kirranvr-agent.spec",
+                  wi / "make-icon.py"):
+            self.assertTrue(p.exists(), f"missing {p}")
+        build = (wi / "build-windows.ps1").read_text()
+        for needle in ("winget", "Python.Python.3.12", "JRSoftware.InnoSetup",
+                       "Microsoft.DotNet.SDK.8", "Gyan.FFmpeg", "5.0.2",
+                       "Refresh-Path", "WindowsApps", "-SkipDependencies",
+                       "KirraNVRAgent-Setup-$Version.exe",
+                       "KirraNVRAgent-$Version.msi", "Get-FileHash"):
+            self.assertIn(needle, build)
+        iss = (wi / "KirraNVRAgent.iss").read_text()
+        for needle in ("if not IsUninstaller", "PrepareToInstall",
+                       "commonappdata", "commonstartup", "Root: HKLM",
+                       "Start KirraNVR Agent tray icon"):
+            self.assertIn(needle, iss)
+        self.assertNotIn("skipifsilent unchecked", iss)
+        wxs_root = ET.parse(wi / "KirraNVRAgent.wxs").getroot()
+        self.assertFalse([e for e in wxs_root.iter()
+                          if e.tag.endswith("}Condition")])
+        for ps1 in (wi / "KirraNVRAgentTray.ps1", wi / "build-windows.ps1"):
+            data = ps1.read_bytes()
+            self.assertTrue(all(b < 128 for b in data), f"{ps1} not ASCII")
+        tray = (wi / "KirraNVRAgentTray.ps1").read_text()
+        for needle in ("KirraNVRAgentTray", "Tray icon running",
+                       "Pause camera", "kirranvr-agent-paused.json",
+                       "kirranvr-agent-status.json", "ProgramData"):
+            self.assertIn(needle, tray)
+        kit = (agent / "make-build-kit.sh").read_text()
+        for needle in ("KirraNVRAgent-BuildKit", "Build-All.cmd",
+                       "IsUninstaller", "commonstartup"):
+            self.assertIn(needle, kit)

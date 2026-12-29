@@ -29,7 +29,142 @@ import sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
 AGENT_VERSION = "0.3.0"
-DEFAULT_CONFIG = Path.home() / ".kirranvr-agent.json"
+CONFIG_NAME = "kirranvr-agent.json"
+PAUSE_NAME = "kirranvr-agent-paused.json"
+STATUS_NAME = "kirranvr-agent-status.json"
+
+def default_config_path():
+    """Windows installed agent: config/token/state/logs live in
+    C:\\ProgramData\\KirraNVRAgent (writable; Program Files is not).
+    Elsewhere: ~/.kirranvr-agent.json."""
+    if platform.system() == "Windows":
+        base = os.environ.get("ProgramData") or r"C:\ProgramData"
+        return Path(base) / "KirraNVRAgent" / CONFIG_NAME
+    return Path.home() / ".kirranvr-agent.json"
+
+DEFAULT_CONFIG = default_config_path()
+
+def resolve_config_path(path=None):
+    return Path(path) if path else default_config_path()
+
+def data_dir_for(config_path=None):
+    return resolve_config_path(config_path).parent
+
+def pause_file_path(config_path=None):
+    return data_dir_for(config_path) / PAUSE_NAME
+
+def status_file_path(config_path=None):
+    return data_dir_for(config_path) / STATUS_NAME
+
+def is_paused_file(config_path=None):
+    return pause_file_path(config_path).exists()
+
+def set_paused_file(paused, config_path=None):
+    pf = pause_file_path(config_path)
+    if paused:
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        pf.write_text(json.dumps(
+            {"paused": True, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}))
+    else:
+        try: pf.unlink()
+        except OSError: pass
+    return pf
+
+def server_host(server):
+    m = re.match(r"^[a-z]+://([^/]+)", server or "", re.I)
+    return m.group(1) if m else (server or "")
+
+def write_status_file(cfg, device, state, config_path=None, detail=""):
+    """Tray status: state/camera/server host only - NEVER the token."""
+    sf = status_file_path(config_path)
+    data = {"state": state, "version": AGENT_VERSION,
+            "camera": (cfg or {}).get("name") or (device or {}).get("name", ""),
+            "device_id": (device or {}).get("device_id", ""),
+            "server_host": server_host((cfg or {}).get("server", "")),
+            "server": (cfg or {}).get("server", ""),
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "detail": detail}
+    try:
+        sf.parent.mkdir(parents=True, exist_ok=True)
+        sf.write_text(json.dumps(data, indent=2))
+    except OSError:
+        pass
+    return data
+
+def find_ffmpeg():
+    """ffmpeg beside the installed exe first (bundled by the BuildKit),
+    then beside this script, then PATH."""
+    here = []
+    try: here.append(Path(sys.executable).resolve().parent)
+    except Exception: pass
+    try: here.append(Path(__file__).resolve().parent)
+    except Exception: pass
+    for d in here:
+        for name in ("ffmpeg.exe", "ffmpeg"):
+            cand = d / name
+            try:
+                if cand.exists() and cand.stat().st_size > 0:
+                    return str(cand)
+            except OSError:
+                pass
+    return shutil.which("ffmpeg")
+
+def device_from_id(device_id, name=""):
+    """Rebuild a device dict from a stored device_id (scheduled-task
+    runs, where re-detecting may race camera-in-use)."""
+    did = device_id or ""
+    if did.startswith("dshow:"):
+        n = did[6:]; return {"device_id": did, "name": name or n,
+                              "kind": "dshow", "index": 0}
+    if did.startswith("opencv:"):
+        try: i = int(did[7:])
+        except ValueError: i = 0
+        return {"device_id": did, "name": name or f"Camera {i}",
+                "kind": "opencv", "index": i}
+    if did.startswith("v4l2:"):
+        path = did[5:]
+        return {"device_id": did, "name": name or path, "kind": "v4l2",
+                "index": int(re.search(r"(\d+)$", path).group(1))
+                if re.search(r"(\d+)$", path) else 0, "path": path}
+    if did.startswith("avfoundation:"):
+        parts = did.split(":", 2)
+        return {"device_id": did, "name": name or (parts[2] if len(parts) > 2 else did),
+                "kind": "avfoundation",
+                "index": int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0}
+    return None
+
+_SINGLETON = None
+def acquire_single_instance(config_path=None):
+    """One headless agent per config. Windows named mutex (same pattern
+    as the tray); lock file elsewhere. Returns True if we are the one."""
+    global _SINGLETON
+    if platform.system() == "Windows":
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.CreateMutexW(None, False,
+                                           "KirraNVRAgentRun")
+            if not handle or kernel32.GetLastError() == 183:  # exists
+                return False
+            _SINGLETON = handle
+            return True
+        except Exception:
+            return True
+    lock = data_dir_for(config_path) / "kirranvr-agent.lock"
+    try:
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        if lock.exists():
+            try:
+                pid = int(lock.read_text().strip())
+                os.kill(pid, 0)
+                return False
+            except (ValueError, ProcessLookupError, PermissionError):
+                pass
+        lock.write_text(str(os.getpid()))
+        _SINGLETON = lock
+        return True
+    except OSError:
+        return True
 
 # ------------------------------------------------------------ device lists
 def parse_dshow_devices(text):
@@ -97,7 +232,7 @@ def _run_capture(cmd, timeout=15):
 def detect_cameras():
     """Detect built-in + connected cameras on this desktop."""
     system = platform.system()
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = find_ffmpeg()
     devices = []
     if system == "Windows" and ffmpeg:
         devices = parse_dshow_devices(_run_capture(
@@ -142,7 +277,7 @@ def detect_cameras():
 
 # ------------------------------------------------------------------- config
 def load_agent_config(path=None):
-    path = Path(path) if path else DEFAULT_CONFIG
+    path = resolve_config_path(path)
     cfg = {}
     if path.exists():
         try:
@@ -160,7 +295,8 @@ def load_agent_config(path=None):
     return cfg
 
 def save_agent_config(cfg, path=None):
-    path = Path(path) if path else DEFAULT_CONFIG
+    path = resolve_config_path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(cfg, indent=2))
     try:
         os.chmod(path, 0o600)   # holds the token: owner-only where possible
@@ -224,7 +360,7 @@ class KirraClient:
 
 # ------------------------------------------------------------------ capture
 def ffmpeg_capture_cmd(device, fps=5):
-    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+    ffmpeg = find_ffmpeg() or "ffmpeg"
     kind = device.get("kind", "")
     if kind == "dshow":
         src = ["-f", "dshow", "-i", f"video={device['name']}"]
@@ -262,8 +398,9 @@ class AgentRunner:
     """Stream one confirmed camera to KirraNVR with reconnect/backoff,
     heartbeat, and instant pause/stop. `status` callback receives
     plain-English state for the GUI/console privacy indicator."""
-    def __init__(self, cfg, device, status=None):
+    def __init__(self, cfg, device, status=None, config_path=None):
         self.cfg = cfg; self.device = device
+        self.config_path = resolve_config_path(config_path)
         self.status = status or (lambda msg: print(msg))
         self.client = KirraClient(cfg["server"], cfg["token"],
                                   cfg.get("insecure", False))
@@ -271,19 +408,23 @@ class AgentRunner:
         self._proc = None; self.thread = None
     @property
     def paused(self):
-        return self._paused.is_set()
+        return self._paused.is_set() or is_paused_file(self.config_path)
+    def _status_file(self, state, detail=""):
+        write_status_file(self.cfg, self.device, state,
+                          self.config_path, detail)
     def start(self):
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start(); return self
     def pause(self):
-        self._paused.set(); self._kill_capture()
+        self._paused.set(); set_paused_file(True, self.config_path)
+        self._kill_capture(); self._status_file("paused")
         try:
             self.client.set_state(self.device["device_id"], "paused")
         except Exception:
             pass
         self.status("⏸ PAUSED — camera is NOT streaming (privacy).")
     def resume(self):
-        self._paused.clear()
+        self._paused.clear(); set_paused_file(False, self.config_path)
         try:
             self.client.set_state(self.device["device_id"], "live")
         except Exception:
@@ -291,6 +432,7 @@ class AgentRunner:
         self.status("● CAMERA LIVE — streaming to KirraNVR.")
     def stop(self):
         self._stop.set(); self._kill_capture()
+        self._status_file("stopped")
         try:
             self.client.set_state(self.device["device_id"], "stopped")
         except Exception:
@@ -306,7 +448,7 @@ class AgentRunner:
             cap = cv2.VideoCapture(self.device.get("index", 0))
             if cap.isOpened():
                 fps = max(1, int(self.cfg.get("fps", 5)))
-                while not self._stop.is_set() and not self._paused.is_set():
+                while not self._stop.is_set() and not self.paused:
                     ok, frame = cap.read()
                     if not ok:
                         break
@@ -326,16 +468,28 @@ class AgentRunner:
                                       stderr=subprocess.DEVNULL)
         try:
             for jpeg in iter_jpeg_frames(self._proc.stdout):
-                if self._stop.is_set() or self._paused.is_set():
+                if self._stop.is_set() or self.paused:
                     break
                 yield jpeg
         finally:
             self._kill_capture()
     def _run(self):
         backoff = 2
+        pause_announced = False
         while not self._stop.is_set():
-            if self._paused.is_set():
+            if self.paused:
+                if not pause_announced:
+                    pause_announced = True
+                    self._kill_capture(); self._status_file("paused")
+                    try:
+                        self.client.set_state(
+                            self.device["device_id"], "paused")
+                    except Exception:
+                        pass
+                    self.status("⏸ PAUSED — camera is NOT streaming "
+                                "(privacy).")
                 time.sleep(0.5); continue
+            pause_announced = False
             try:
                 code, r = self.client.register(self.cfg, self.device,
                                                confirmed=True)
@@ -343,15 +497,19 @@ class AgentRunner:
                     self.status(f"⚠️ KirraNVR refused registration: "
                                 f"{r.get('error') or code}. Retrying…")
                     raise RuntimeError("register failed")
+                self._status_file("live")
                 self.status("● CAMERA LIVE — streaming to KirraNVR. "
                             "Pause/Stop any time for privacy.")
                 backoff = 2
-                last_hb = 0
+                last_hb = 0; last_status = 0
                 for jpeg in self._frames():
-                    if self._stop.is_set() or self._paused.is_set():
+                    if self._stop.is_set() or self.paused:
                         break
                     code, r = self.client.send_frame(
                         self.device["device_id"], jpeg)
+                    if time.time() - last_status > 5:
+                        last_status = time.time()
+                        self._status_file("live")
                     if code in (401, 403, 404, 409):
                         self.status(f"⚠️ {r.get('error') or code} — "
                                     "check the token / camera enabled "
@@ -446,7 +604,7 @@ def run_gui(cfg, config_path=None):
         save_agent_config(cfg, config_path)
         if state["runner"]:
             state["runner"].stop()
-        state["runner"] = AgentRunner(cfg, dev, status=lambda m: root.after(0, say, m)).start()
+        state["runner"] = AgentRunner(cfg, dev, status=lambda m: root.after(0, say, m), config_path=config_path).start()
     def pause_resume():
         r = state["runner"]
         if not r:
@@ -500,9 +658,50 @@ def main(argv=None):
                     help="accept self-signed TLS certificate (own network only)")
     ap.add_argument("--yes", action="store_true",
                     help="explicit confirmation to add/stream this camera")
-    ap.add_argument("--config", default="", help="config file path")
+    ap.add_argument("--config", default="",
+                    help="config file path (Windows default: "
+                         "C:\\ProgramData\\KirraNVRAgent\\kirranvr-agent.json)")
+    ap.add_argument("--version", action="store_true",
+                    help="print agent version and exit")
+    ap.add_argument("--status", action="store_true",
+                    help="print tray status file (no token) and exit")
+    ap.add_argument("--pause", action="store_true",
+                    help="pause camera via pause file (privacy) and exit")
+    ap.add_argument("--resume", action="store_true",
+                    help="clear the pause file and exit")
+    ap.add_argument("--install-task", action="store_true",
+                    help="register Windows logon task 'KirraNVR Agent' "
+                         "(installer use) and exit")
+    ap.add_argument("--remove-task", action="store_true",
+                    help="remove the Windows logon task and exit")
+    ap.add_argument("--configure", action="store_true",
+                    help="save server/token to config and exit "
+                         "(installer use; camera still needs GUI confirm)")
     args = ap.parse_args(argv)
+    if args.version:
+        print(f"KirraNVR Desktop Agent {AGENT_VERSION}")
+        return 0
     cfg = load_agent_config(args.config or None)
+    if args.pause:
+        set_paused_file(True, args.config or None)
+        write_status_file(cfg, device_from_id(cfg.get("device_id", "")),
+                          "paused", args.config or None)
+        print("Paused - camera is NOT streaming (privacy).")
+        return 0
+    if args.resume:
+        set_paused_file(False, args.config or None)
+        print("Resumed - agent may stream again if configured+confirmed.")
+        return 0
+    if args.status:
+        sf = status_file_path(args.config or None)
+        if sf.exists():
+            print(sf.read_text())
+        else:
+            print(json.dumps({"state": "stopped",
+                              "version": AGENT_VERSION,
+                              "server_host": server_host(cfg.get("server", "")),
+                              "camera": cfg.get("name", "")}, indent=2))
+        return 0
     if args.list:
         devices = detect_cameras()
         if not devices:
@@ -522,20 +721,70 @@ def main(argv=None):
     cfg["fps"] = max(1, min(15, args.fps))
     if args.insecure:
         cfg["insecure"] = True
+    if args.install_task or args.remove_task:
+        if platform.system() != "Windows":
+            print("Scheduled task is Windows-only."); return 1
+        if args.remove_task:
+            subprocess.run(["schtasks.exe", "/End", "/TN", "KirraNVR Agent"],
+                           capture_output=True)
+            r = subprocess.run(["schtasks.exe", "/Delete", "/TN",
+                                "KirraNVR Agent", "/F"], capture_output=True,
+                               text=True)
+            print("KirraNVR Agent logon task removed.")
+            return 0
+        exe = sys.executable
+        if getattr(sys, "frozen", False):
+            tr = (f'"{exe}" --run --config '
+                  f'"{resolve_config_path(args.config or None)}"')
+        else:
+            tr = (f'"{exe}" "{Path(__file__).resolve()}" --run --config '
+                  f'"{resolve_config_path(args.config or None)}"')
+        # /IT = interactive logon session (webcam needs the user session,
+        # not SYSTEM session 0). Only streams if configured+confirmed.
+        r = subprocess.run(["schtasks.exe", "/Create", "/TN",
+                            "KirraNVR Agent", "/SC", "ONLOGON", "/IT",
+                            "/RL", "LIMITED", "/F", "/TR", tr],
+                           capture_output=True, text=True)
+        print((r.stdout or r.stderr or "").strip())
+        return r.returncode
+    if args.configure:
+        save_agent_config(cfg, args.config or None)
+        print("Saved KirraNVR address/token to "
+              f"{resolve_config_path(args.config or None)}. "
+              "Open Configure / Detect cameras and confirm the camera "
+              "before anything streams.")
+        return 0
     if args.gui or not args.run:
         try:
             run_gui(cfg, args.config or None); return 0
         except Exception as ex:
             print(f"GUI unavailable ({ex}). Use --list then --run --yes.")
             return 1
+    if not cfg["server"] or not cfg["token"]:
+        print("Not configured yet - open Configure / Detect cameras, "
+              "enter the KirraNVR address + token and confirm a camera. "
+              "Nothing streams until then.")
+        write_status_file(cfg, None, "stopped", args.config or None,
+                          "not configured")
+        return 0
     devices = detect_cameras()
-    device = next((d for d in devices if d["device_id"] == args.device),
-                  devices[0] if devices and not args.device else None)
+    wanted = args.device or cfg.get("device_id", "")
+    device = next((d for d in devices if d["device_id"] == wanted), None)
+    if not device and wanted:
+        device = device_from_id(wanted, cfg.get("name", ""))
+    if not device and devices and not wanted:
+        device = devices[0]
     if not device:
         print("Camera not found — run --list first."); return 1
-    if not cfg["server"] or not cfg["token"]:
-        print("Need --server and --token (create the token in KirraNVR "
-              "Settings → Desktop Agent)."); return 1
+    if not acquire_single_instance(args.config or None):
+        print("KirraNVR Agent is already running - second copy exits.")
+        return 0
+    if cfg.get("confirmed") and cfg.get("device_id") == device["device_id"]:
+        args.yes = True   # confirmed earlier on this desktop (task run)
+    if not args.yes and not sys.stdin.isatty():
+        print("Camera not confirmed on this desktop yet - open "
+              "Configure / Detect cameras and confirm. Nothing streams.")
+        return 0
     if not args.yes:
         answer = input(f"Add '{device['name']}' to KirraNVR at {cfg['server']} "
                        f"and start streaming{' + recording' if cfg['record'] else ''}? "
@@ -544,7 +793,7 @@ def main(argv=None):
             print("Cancelled — nothing streamed."); return 0
     cfg["device_id"] = device["device_id"]; cfg["confirmed"] = True
     save_agent_config(cfg, args.config or None)
-    runner = AgentRunner(cfg, device).start()
+    runner = AgentRunner(cfg, device, config_path=args.config or None).start()
     print("● CAMERA LIVE — Ctrl+C stops (privacy).")
     try:
         while runner.thread.is_alive():

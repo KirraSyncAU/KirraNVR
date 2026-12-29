@@ -1,5 +1,6 @@
-# PyInstaller spec — KirraNVR Desktop Agent (Windows EXE; also works
-# on Linux/macOS: pyinstaller kirranvr-agent.spec)
+# PyInstaller spec - KirraNVR Desktop Agent. The Windows BuildKit
+# builds with windows-installer/kirranvr-agent.spec (icon + version);
+# this copy works from agent/ on Linux/macOS: pyinstaller kirranvr-agent.spec
 # -*- mode: python ; coding: utf-8 -*-
 
 a = Analysis(

@@ -43,9 +43,13 @@ LAN claiming admin on an existing install.
   computer, confirm there, and it becomes a normal KirraNVR camera —
   live, snapshot and recording to your NAS. Pause/Stop on the desktop
   is instant privacy; revoke the token any time. See
-  [agent/README.md](agent/README.md). Honest limits: JPEG frame-push
-  (default 5 fps, no audio); Windows EXE/MSI are built by Rasel for
-  releases.
+  [agent/README.md](agent/README.md). Windows: BuildKit zip, one
+  double-click (`Build-All.cmd`, winget auto-installs Python/Inno/
+  .NET/WiX 5.0.2/FFmpeg) builds Setup EXE + MSI with native system
+  tray, logon task and ProgramData config — same kit structure as
+  KirraBackup/KirraWatch. Honest limits: JPEG frame-push
+  (default 5 fps, no audio); Windows EXE/MSI are built by Rasel on
+  his desktop for releases.
 
 - **↻ Refresh + IP-change recovery** — live tiles show make/model/serial/MAC (ONVIF); if a camera's IP changes, Refresh finds the same camera by serial/MAC/UUID, updates its address and brings it back online (asks first if identity isn't known yet, never guesses between identical cameras). Identity is learned automatically while cameras are reachable, view-only cameras are probed periodically, and other-brand NVRs (Dahua/Hikvision) get the same ↻ Refresh / find new IP recovery for the whole box and all its channels. A DHCP reservation on the router is still the tidy fix.
 - **🔍 Auto-discovery** — ONVIF WS-Discovery, mDNS and network scan find

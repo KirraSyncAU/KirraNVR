@@ -1,31 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- KirraNVR Desktop Agent MSI (WiX Toolset v4).
-     Build on Windows after build-windows.ps1:
-       wix build installer\KirraNVRAgent.wxs -o dist\KirraNVRAgent.msi
-     Rasel builds/uploads release binaries; nothing is auto-published. -->
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="KirraNVR Desktop Agent" Manufacturer="KirraSyncAU"
-           Version="0.3.0" UpgradeCode="d08359c6-d2ca-51a7-b73d-b3f75ae744aa">
-    <MajorUpgrade DowngradeErrorMessage="A newer KirraNVR Desktop Agent is already installed." />
-    <MediaTemplate EmbedCab="yes" />
-    <StandardDirectory Id="ProgramFiles64Folder">
-      <Directory Id="INSTALLFOLDER" Name="KirraNVR Desktop Agent">
-        <Component Id="AgentExe" Guid="*">
-          <File Id="KirraNVRAgentExe" Source="..\dist\KirraNVRAgent.exe" KeyPath="yes" />
-        </Component>
-        <Component Id="StartMenuShortcut" Guid="*">
-          <Shortcut Id="AgentShortcut" Directory="ProgramMenuFolder"
-                    Name="KirraNVR Desktop Agent"
-                    Target="[INSTALLFOLDER]KirraNVRAgent.exe"
-                    WorkingDirectory="INSTALLFOLDER" />
-          <RegistryValue Root="HKCU" Key="Software\KirraSyncAU\KirraNVRAgent"
-                         Name="installed" Type="integer" Value="1" KeyPath="yes" />
-        </Component>
-      </Directory>
-    </StandardDirectory>
-    <Feature Id="Main" Title="KirraNVR Desktop Agent" Level="1">
-      <ComponentRef Id="AgentExe" />
-      <ComponentRef Id="StartMenuShortcut" />
-    </Feature>
-  </Package>
-</Wix>
+<!-- Moved: the WiX MSI definition now lives in
+     agent/windows-installer/KirraNVRAgent.wxs (BuildKit, same structure
+     as KirraBackup/KirraWatch). Build with Build-All.cmd / 
+     windows-installer/Build-KirraNVRAgent.cmd - winget deps, Inno EXE
+     + WiX 5.0.2 MSI, tray, ProgramData config. This stub is kept so
+     old links do not 404; do not build from it. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" />

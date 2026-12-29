@@ -5,3 +5,9 @@ agent/dist/
 agent/build/
 *.exe
 *.msi
+agent/windows-installer/dist/
+agent/windows-installer/build/
+agent/windows-installer/Output/
+agent/windows-installer/kirranvr.ico
+agent/*.zip
+agent/*.zip.sha256.txt
