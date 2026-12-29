@@ -55,6 +55,30 @@ gatekeeper, credited upstream) remains possible under its MIT licence.
 - **Demo mode**: simulated discovery (Hikvision/Reolink/Tapo) + demo
   cameras, no hardware needed.
 
+## 0.3.0 (built)
+
+- **Edit camera**: full in-app edit form (live tile + Settings) over the
+  same camera record — id, identity, source NVR/channel, layout and the
+  pinned recordings folder survive renames/host changes; host/port edits
+  rewrite stream/snapshot URLs preserving paths; password blank = keep,
+  never returned; duplicate-stream check excludes self; enabled=false
+  stops recording and is respected by scheduler/live, re-enable resumes
+  per schedule; stream/credential/quality changes restart the recorder;
+  audit log records field names only.
+- **Desktop Agent**: KirraNVR-issued tokens (shown once, SHA-256 hash at
+  rest in config 0600, constant-time compare, revoke, audit) — KirraNAS
+  does not mint them. Token-authenticated register/heartbeat/state/frame
+  API (header auth, size/rate limits, JPEG validation, no token logging).
+  Registration requires desktop-side confirmation and is idempotent by
+  agent install id + device id, creating a normal camera
+  (`source_type=desktop_agent`). Live/snapshot serve the latest pushed
+  frame with live/paused/stale/offline states; privacy pause drops the
+  frame server-side. Recording pipes agent MJPEG frames through ffmpeg
+  (libx264) into the existing segment/retention/playback machinery.
+  Agent client (`agent/`): Windows DirectShow/MediaFoundation, macOS
+  AVFoundation, Linux V4L2 detection; OpenCV or ffmpeg capture; Tkinter
+  GUI + CLI, optional tray, reconnect backoff, TLS verified by default.
+
 ## Roadmap
 
 - **Phase 2 — motion/AI (Frigate-style)**: motion gating on sub-stream,

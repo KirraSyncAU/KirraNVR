@@ -28,7 +28,24 @@ Already have cameras/settings and want your own account? Sign in with
 KirraNAS/Linux first, then open `/setup` — this stops a stranger on the
 LAN claiming admin on an existing install.
 
-## Features (phase 1)
+## Features
+
+- **✏️ Edit camera** — every live tile and Settings card has Edit: name,
+  brand, host/IP, RTSP port, username, password change (blank keeps the
+  current one — never shown), main/sub stream + snapshot URLs, ONVIF,
+  location/room, enabled on/off, record mode/quality/retention. Host/port
+  changes rewrite stream URLs (paths kept); Test connection shows a live
+  preview before you save (Save anyway if the camera is offline right
+  now). Recordings, history and identity survive edits and renames.
+- **💻 Desktop Agent (unique Kirra integration)** — add your computer's
+  webcam (or any connected camera) to KirraNVR: create a token in
+  **Settings → Desktop Agent**, run the agent on that Windows/Mac/Linux
+  computer, confirm there, and it becomes a normal KirraNVR camera —
+  live, snapshot and recording to your NAS. Pause/Stop on the desktop
+  is instant privacy; revoke the token any time. See
+  [agent/README.md](agent/README.md). Honest limits: JPEG frame-push
+  (default 5 fps, no audio); Windows EXE/MSI are built by Rasel for
+  releases.
 
 - **↻ Refresh + IP-change recovery** — live tiles show make/model/serial/MAC (ONVIF); if a camera's IP changes, Refresh finds the same camera by serial/MAC/UUID, updates its address and brings it back online (asks first if identity isn't known yet, never guesses between identical cameras). Identity is learned automatically while cameras are reachable, view-only cameras are probed periodically, and other-brand NVRs (Dahua/Hikvision) get the same ↻ Refresh / find new IP recovery for the whole box and all its channels. A DHCP reservation on the router is still the tidy fix.
 - **🔍 Auto-discovery** — ONVIF WS-Discovery, mDNS and network scan find
@@ -90,8 +107,11 @@ python3 app.py --demo --port 8770
 Only record cameras you own or have permission to monitor. Put cameras on
 a separate VLAN with no internet access where possible, change default
 camera passwords, and use KirraNAS Remote Access (Tailscale/Cloudflare)
-instead of port-forwarding. Camera passwords are stored only in
-`config.json` (mode 600) and never shown in the UI.
+instead of port-forwarding. Camera passwords and Desktop Agent token hashes are stored only in
+`config.json` (mode 600); passwords are never shown in the UI/API and
+agent tokens are shown once at creation. Only confirm a Desktop Agent
+camera on a computer you own — Pause/Stop there stops streaming
+instantly, and revoking its token cuts it off completely.
 
 ## Credit & licence
 

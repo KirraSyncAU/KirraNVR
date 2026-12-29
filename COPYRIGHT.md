@@ -1,10 +1,10 @@
 # Copyright and takedown notices
 
-KirraNAS OS is a KirraSyncAU product, led by founder Rasel Mahmud — concept,
+KirraNVR is a KirraSyncAU product, led by founder Rasel Mahmud — concept,
 product vision and project management — with development executed by Ashi
-and Arizrah as part of the KirraSyncAU team. KirraNAS OS is released under the
+and Arizrah as part of the KirraSyncAU team. KirraNVR is released under the
 MIT licence (see [LICENSE](LICENSE)). Third-party and upstream components
-bundled, installed or integrated by KirraNAS OS remain under their own licences
+bundled, installed or integrated by KirraNVR remain under their own licences
 and trademarks, which belong to their respective owners; credit and
 ownership stay upstream.
 

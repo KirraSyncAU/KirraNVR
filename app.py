@@ -25,12 +25,15 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.2.12"
+VERSION = "0.3.0"
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
 REC_BACKOFF = {}        # cam_id -> {next_try,delay} failed-recorder retry gate
 PREVIEWS = {}           # token -> {cam, exp} ephemeral add-camera test preview (creds server-side only)
+DESKTOP_FRAMES = {}     # cam_id -> {jpeg,ts,state} latest Desktop Agent frame (memory only)
+AGENT_LIVE = {}         # token_id -> {last_seen,hostname,os,agent_version,cameras}
+AGENT_FRAME_TIMES = {}  # token_id -> [timestamps] frame rate limiting
 LOCK = threading.Lock()
 
 # ---------------------------------------------------------------- profiles
@@ -101,7 +104,30 @@ def rtsp_url(template, host, username="", password="", channel=1):
     return url
 
 def mask_url(url):
-    return re.sub(r"(rtsp://[^:/@]+):[^@]*@", r"\1:•••@", url or "")
+    return re.sub(r"((?:rtsp|rtsps|http|https)://[^:/@]+):[^@]*@", r"\1:•••@", url or "")
+
+def strip_url_creds(url):
+    """URL safe to show in UI/API: userinfo removed entirely (the camera
+    username is a separate field; the password is never returned)."""
+    return re.sub(r"^((?:rtsp|rtsps|http|https)://)[^/@]*@", r"\1", url or "")
+
+def url_host_port(url):
+    m=re.match(r"^[a-z]+://(?:[^@/]+@)?(\[[0-9A-Fa-f:]+\]|[^:/\s]+)(?::(\d+))?", url or "", re.I)
+    if not m: return "", None
+    return m.group(1), (int(m.group(2)) if m.group(2) else None)
+
+def rewrite_url_host_port(url, host, port=None):
+    """Replace host (and port when given) in a stream/snapshot URL,
+    preserving scheme, path and query. Credentials are stripped — they
+    live in the camera username/password fields."""
+    if not url or not host: return url or ""
+    url=strip_url_creds(url)
+    def _sub(m):
+        scheme, oldport, rest = m.group(1), m.group(3), m.group(4) or ""
+        use_port = port if port else (int(oldport) if oldport else None)
+        return scheme+host+(f":{use_port}" if use_port else "")+rest
+    return re.sub(r"^([a-z]+://)(\[[0-9A-Fa-f:]+\]|[^:/\s]+)(?::(\d+))?(/.*)?$",
+                  _sub, url, count=1, flags=re.I)
 
 # ------------------------------------------------------- other-brand NVRs
 # Rasel 26 Dec 2026: a Dahua NVR at his parents' house should be viewable
@@ -1034,7 +1060,18 @@ def load_config():
     cfg.setdefault("setup_done",False)
     cfg.setdefault("cameras",[])
     if not isinstance(cfg.get("nvrs"),list): cfg["nvrs"]=[]
+    if not isinstance(cfg.get("agent_tokens"),list): cfg["agent_tokens"]=[]
+    if not isinstance(cfg.get("audit"),list): cfg["audit"]=[]
     return cfg
+
+def audit_log(cfg, action, detail=None):
+    """Capped audit trail. Callers pass field NAMES only — never
+    credential/token values."""
+    entry={"time":time.strftime("%Y-%m-%d %H:%M:%S"),"action":action}
+    if detail: entry.update(detail)
+    cfg.setdefault("audit",[]).append(entry)
+    cfg["audit"]=cfg["audit"][-200:]
+    return entry
 
 # ---------------------------------------------------------- first-run setup
 # Rasel 25 Dec 2026: someone who does not use KirraNAS login must be able
@@ -1107,8 +1144,26 @@ def save_config(cfg):
     except OSError: pass
 
 def public_camera(cam):
-    c = dict(cam); c.pop("password", None)
+    c = dict(cam)
+    for k in ("password","token","token_hash","agent_token","agent_token_id"):
+        c.pop(k, None)
+    # Stream URLs shown in UI/API never carry credentials.
+    for k in ("main_rtsp","sub_rtsp","snapshot_url"):
+        if c.get(k): c[k]=strip_url_creds(c[k])
     c["main_rtsp_masked"] = mask_url(cam.get("main_rtsp",""))
+    c.setdefault("source_type","desktop_agent" if cam.get("agent_device_id") else
+                 ("other_nvr" if cam.get("source_nvr") else "rtsp"))
+    c.setdefault("location",""); c.setdefault("enabled",True)
+    host,port=url_host_port(cam.get("main_rtsp",""))
+    c.setdefault("host",cam.get("ip") or host)
+    c.setdefault("rtsp_port",port or 554)
+    if c["source_type"]=="desktop_agent":
+        fr=DESKTOP_FRAMES.get(cam["id"],{})
+        age=(time.time()-fr["ts"]) if fr.get("ts") else None
+        c["desktop_state"]=("paused" if fr.get("state")=="paused" else
+                            "live" if age is not None and age<15 else
+                            "stale" if age is not None else "offline")
+        c["desktop_last_frame_age_s"]=round(age,1) if age is not None else None
     c["recording"] = cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None
     c["record_health"] = record_health(cam)
     c["record_quality"] = record_quality(cam); c["quality"] = quality_info(cam)
@@ -1125,11 +1180,37 @@ def record_health(cam):
     return h
 
 def validate_camera(data):
-    name = (data.get("name") or "").strip()
-    main = (data.get("main_rtsp") or "").strip()
+    name = (data.get("name") or "").strip()[:80]
+    main = strip_url_creds((data.get("main_rtsp") or "").strip())
+    source_type = data.get("source_type") or ("desktop_agent" if data.get("agent_device_id") else
+                  ("other_nvr" if data.get("source_nvr") else "rtsp"))
+    if source_type not in ("rtsp","other_nvr","desktop_agent"): source_type="rtsp"
     if not name: return None, "Camera name is required"
-    if not main.startswith(("rtsp://","rtsps://")):
+    if source_type=="desktop_agent":
+        if not main: main=f"desktop://{data.get('agent_id','agent')}/{data.get('agent_device_id','device')}"
+        if not main.startswith("desktop://"):
+            return None, "Desktop Agent camera stream must be a desktop:// source"
+    elif not main.startswith(("rtsp://","rtsps://")):
         return None, "Main stream must be an rtsp:// URL (use Discover for suggestions)"
+    for label,key,schemes in (("Sub stream","sub_rtsp",("rtsp://","rtsps://")),
+                              ("Snapshot URL","snapshot_url",("http://","https://"))):
+        v=(data.get(key) or "").strip()
+        if v and not v.startswith(schemes):
+            return None, f"{label} must start with {' or '.join(schemes)} (or be blank)"
+    host=(data.get("host") or data.get("ip") or "").strip()
+    # Accept a pasted URL in the host box by extracting its host.
+    if "://" in host:
+        host,_p=url_host_port(host)
+    if host and not re.fullmatch(r"[A-Za-z0-9._\-]+|\[[0-9A-Fa-f:]+\]",host):
+        return None, "Host/IP must be an IP address or hostname (no spaces)"
+    url_host,url_port=url_host_port(main)
+    if not host: host=url_host
+    try: rtsp_port=int(data.get("rtsp_port") or url_port or 554)
+    except (TypeError,ValueError): return None, "RTSP port must be a number (usually 554)"
+    if not 1<=rtsp_port<=65535: return None, "RTSP port must be 1-65535 (usually 554)"
+    try: onvif_port=int(data.get("onvif_port") or 80)
+    except (TypeError,ValueError): return None, "ONVIF port must be a number (usually 80)"
+    if not 1<=onvif_port<=65535: return None, "ONVIF port must be 1-65535 (usually 80)"
     mode = data.get("record_mode","always")
     if mode not in ("always","schedule","motion","off"): mode = "always"
     quality = data.get("record_quality","original")
@@ -1139,21 +1220,38 @@ def validate_camera(data):
     hours = data.get("schedule_hours") or list(range(24))
     if isinstance(hours, str):
         hours = [int(h) for h in re.findall(r"\d+", hours) if 0 <= int(h) <= 23]
+    enabled=data.get("enabled",True)
+    if isinstance(enabled,str): enabled=enabled.lower() not in ("0","false","no","off","")
+    onvif_enabled=data.get("onvif_enabled",True)
+    if isinstance(onvif_enabled,str): onvif_enabled=onvif_enabled.lower() not in ("0","false","no","off","")
     cam = {"id": data.get("id") or secrets.token_hex(4), "name": name,
-           "brand": data.get("brand","Generic RTSP"), "ip": data.get("ip",""),
-           "username": data.get("username",""), "password": data.get("password",""),
-           "main_rtsp": main, "sub_rtsp": (data.get("sub_rtsp") or "").strip(),
-           "snapshot_url": (data.get("snapshot_url") or "").strip(),
+           "brand": (data.get("brand") or "Generic RTSP")[:60],
+           "ip": host, "host": host, "rtsp_port": rtsp_port,
+           "username": (data.get("username") or "")[:80],
+           "password": data.get("password",""),
+           "main_rtsp": main,
+           "sub_rtsp": strip_url_creds((data.get("sub_rtsp") or "").strip()),
+           "snapshot_url": strip_url_creds((data.get("snapshot_url") or "").strip()),
+           "location": (data.get("location") or "")[:80],
+           "onvif_enabled": bool(onvif_enabled), "onvif_port": onvif_port,
+           "onvif_xaddr": (data.get("onvif_xaddr") or "")[:200],
            "record_mode": mode, "record_quality": quality, "retention_days": retention,
            "schedule_hours": sorted(set(hours)) or list(range(24)),
-           "detect": {"motion": bool(data.get("detect_motion", True)),
-                      "person": bool(data.get("detect_person", False)),
-                      "vehicle": bool(data.get("detect_vehicle", False)),
-                      "zones": data.get("zones",[])},
+           "detect": {"motion": bool(data.get("detect_motion", (data.get("detect") or {}).get("motion", True))),
+                      "person": bool(data.get("detect_person", (data.get("detect") or {}).get("person", False))),
+                      "vehicle": bool(data.get("detect_vehicle", (data.get("detect") or {}).get("vehicle", False))),
+                      "zones": data.get("zones",(data.get("detect") or {}).get("zones",[]))},
            "identity": data.get("identity") if isinstance(data.get("identity"), dict) else {},
+           "source_type": source_type,
            "source_nvr": data.get("source_nvr",""), "nvr_name": data.get("nvr_name",""),
            "channel": data.get("channel") if isinstance(data.get("channel"), int) else None,
-           "enabled": data.get("enabled", True)}
+           "agent_id": data.get("agent_id",""),
+           "agent_device_id": data.get("agent_device_id",""),
+           "agent_device_name": data.get("agent_device_name",""),
+           "agent_confirmed": bool(data.get("agent_confirmed",False)),
+           "agent_token_id": data.get("agent_token_id",""),
+           "record_dir": data.get("record_dir",""),
+           "enabled": bool(enabled)}
     return cam, None
 
 def camera_action(data):
@@ -1161,43 +1259,106 @@ def camera_action(data):
     if act == "add":
         cam, err = validate_camera(data)
         if err: return {"ok":False,"error":err}
-        if any(c["main_rtsp"]==cam["main_rtsp"] for c in cfg["cameras"]):
+        if cam["source_type"]!="desktop_agent" and any(
+                c.get("main_rtsp")==cam["main_rtsp"] for c in cfg["cameras"]):
             return {"ok":False,"error":"That stream is already added"}
-        if not DEMO and not any((cam.get("identity") or {}).get(k) for k in IDENTITY_KEYS):
+        if not DEMO and cam["source_type"]=="rtsp" and not any(
+                (cam.get("identity") or {}).get(k) for k in IDENTITY_KEYS):
             try:
                 cam["identity"] = fetch_identity(camera_ip(cam),
                     cam.get("username",""), cam.get("password",""))
             except Exception: pass
-        cfg["cameras"].append(cam); save_config(cfg)
+        cfg["cameras"].append(cam)
+        audit_log(cfg,"camera_add",{"camera_id":cam["id"],"camera_name":cam["name"]})
+        save_config(cfg)
         who = " ".join(x for x in ((cam.get("identity") or {}).get("manufacturer"),
                                    (cam.get("identity") or {}).get("model")) if x)
         return {"ok":True,"message":f"📷 {cam['name']} added" + (f" ({who})" if who else ""),
                 "camera":public_camera(cam)}
     if act == "update":
         for i,c in enumerate(cfg["cameras"]):
-            if c["id"]==data.get("id"):
+            if c["id"]!=data.get("id"): continue
+            if data.get("edit"):
+                # Full edit form: fields present win (blank clears optional
+                # fields), except password — blank keeps the existing one.
+                merged=dict(c)
+                for k,v in data.items():
+                    if k in ("action","edit","id"): continue
+                    if k=="password" and not v: continue
+                    merged[k]=v
+                # Host/port change rewrites stream/snapshot URLs that still
+                # point at the old host, preserving their paths. A full URL
+                # the user typed with a different host is kept as typed.
+                old_host=c.get("host") or c.get("ip") or url_host_port(c.get("main_rtsp",""))[0]
+                new_host=(merged.get("host") or merged.get("ip") or old_host).strip()
+                if "://" in new_host: new_host=url_host_port(new_host)[0]
+                try: new_port=int(merged.get("rtsp_port") or url_host_port(c.get("main_rtsp",""))[1] or 554)
+                except (TypeError,ValueError): new_port=None
+                old_port=c.get("rtsp_port") or url_host_port(c.get("main_rtsp",""))[1] or 554
+                if new_host and (new_host!=old_host or (new_port and new_port!=old_port)):
+                    for key in ("main_rtsp","sub_rtsp","snapshot_url"):
+                        u=(merged.get(key) or "").strip()
+                        if u and url_host_port(u)[0]==old_host:
+                            merged[key]=rewrite_url_host_port(
+                                u,new_host,new_port if key!="snapshot_url" else None)
+                merged["host"]=new_host; merged["ip"]=new_host
+                # Identity/source/recordings survive an edit, always.
+                for k in ("id","identity","source_nvr","nvr_name","channel",
+                          "source_type","agent_id","agent_device_id",
+                          "agent_device_name","agent_confirmed"):
+                    if c.get(k) not in (None,""): merged[k]=c[k]
+                if not merged.get("record_dir"):
+                    merged["record_dir"]=re.sub(r"[^A-Za-z0-9_-]+","-",c["name"]).strip("-") or c["id"]
+            else:
                 merged = {**c, **{k:v for k,v in data.items() if v not in ("",None)}}
-                cam, err = validate_camera(merged)
-                if err: return {"ok":False,"error":err}
-                changed = record_quality(c) != record_quality(cam)
-                was = c["id"] in RECORDERS and RECORDERS[c["id"]].poll() is None
-                cfg["cameras"][i]=cam; save_config(cfg)
-                note = ""
-                if changed and was and not DEMO:
+                if not merged.get("record_dir") and merged.get("name")!=c.get("name"):
+                    merged["record_dir"]=re.sub(r"[^A-Za-z0-9_-]+","-",c["name"]).strip("-") or c["id"]
+            cam, err = validate_camera(merged)
+            if err: return {"ok":False,"error":err}
+            cam["id"]=c["id"]
+            if cam["source_type"]!="desktop_agent" and any(
+                    o["id"]!=c["id"] and o.get("main_rtsp")==cam["main_rtsp"]
+                    for o in cfg["cameras"]):
+                return {"ok":False,"error":"That stream is already added as another camera"}
+            watch=("name","brand","host","rtsp_port","username","password",
+                   "main_rtsp","sub_rtsp","snapshot_url","location",
+                   "onvif_enabled","onvif_port","onvif_xaddr","enabled",
+                   "record_mode","record_quality","retention_days")
+            changed_fields=[k for k in watch if c.get(k)!=cam.get(k)]
+            was = c["id"] in RECORDERS and RECORDERS[c["id"]].poll() is None
+            stream_changed=any(k in changed_fields for k in
+                ("main_rtsp","sub_rtsp","username","password","record_quality","host","rtsp_port"))
+            cfg["cameras"][i]=cam
+            audit_log(cfg,"camera_update",{"camera_id":cam["id"],
+                "camera_name":cam["name"],"fields":changed_fields})
+            save_config(cfg)
+            note=""
+            if not DEMO:
+                if not cam.get("enabled",True) or cam.get("record_mode")=="off":
+                    if was: stop_recording(cam["id"]); note=" Recording stopped (camera disabled/off)."
+                elif was and stream_changed:
                     stop_recording(cam["id"]); r=start_recording(cam,cfg,force=True)
-                    note = " Recording restarted at new quality." if r.get("ok") else " ⚠️ "+r.get("error","restart failed")
-                return {"ok":True,"message":"Saved."+note,"camera":public_camera(cam)}
+                    note=" Recording restarted with the new settings." if r.get("ok") else " ⚠️ "+r.get("error","restart failed")
+                elif not was and should_record(cam) and (
+                        "enabled" in changed_fields or "record_mode" in changed_fields):
+                    r=start_recording(cam,cfg,force=True)
+                    note=" Recording resumed." if r.get("ok") else " ⚠️ "+r.get("error","could not resume recording")
+            return {"ok":True,"message":"Saved."+note,"camera":public_camera(cam),
+                    "changed_fields":changed_fields}
         return {"ok":False,"error":"Camera not found"}
     if act == "delete":
+        gone=[c for c in cfg["cameras"] if c["id"]==data.get("id")]
         cfg["cameras"]=[c for c in cfg["cameras"] if c["id"]!=data.get("id")]
-        stop_recording(data.get("id","")); save_config(cfg)
+        stop_recording(data.get("id",""))
+        DESKTOP_FRAMES.pop(data.get("id",""),None)
+        if gone: audit_log(cfg,"camera_delete",{"camera_id":gone[0]["id"],
+                                               "camera_name":gone[0]["name"]})
+        save_config(cfg)
         return {"ok":True,"message":"Camera removed (recordings kept)"}
     if act == "settings":
         if data.get("storage_path"): cfg["storage_path"]=data["storage_path"].strip()
         try: cfg["retention_days"]=max(1,min(365,int(data.get("retention_days",14))))
         except (TypeError,ValueError): pass
-        # Top slider = DEFAULT keep-days for new cameras; each camera's own
-        # Keep days overrides it. Applying to existing cameras is explicit.
         applied=0
         if data.get("apply_retention_all") in (True,"1",1):
             for c in cfg["cameras"]:
@@ -1208,6 +1369,169 @@ def camera_action(data):
         if applied: msg+=f" Keep {cfg['retention_days']} days applied to {applied} camera(s)."
         return {"ok":True,"message":msg}
     return {"ok":False,"error":"Unknown action"}
+
+# ------------------------------------------------------- Desktop Agent
+# KirraNVR's own unique integration (Rasel 30 Dec 2026): a small agent on
+# a desktop/laptop detects its webcam (and any connected camera) and,
+# after the user confirms on that desktop, adds it to KirraNVR as a
+# normal camera. KirraNVR generates its OWN agent tokens — KirraNAS does
+# not mint them. Only the token hash is stored; the plain token is shown
+# once at creation and never logged or returned again.
+AGENT_TOKEN_PREFIX="knvr_agent_"
+AGENT_FRAME_MAX=2*1024*1024
+AGENT_FRAME_RATE=20          # max frames/second per token
+def _token_hash(token):
+    return hashlib.sha256((token or "").encode()).hexdigest()
+def create_agent_token(cfg,label=""):
+    label=(label or "Desktop").strip()[:60] or "Desktop"
+    plain=AGENT_TOKEN_PREFIX+secrets.token_urlsafe(32)
+    rec={"id":secrets.token_hex(6),"label":label,"hash":_token_hash(plain),
+         "created":time.strftime("%Y-%m-%d %H:%M:%S"),"last_seen":"",
+         "hostname":"","os":"","agent_version":"","cameras":[]}
+    cfg.setdefault("agent_tokens",[]).append(rec)
+    audit_log(cfg,"agent_token_create",{"token_id":rec["id"],"label":label})
+    return rec,plain
+def public_agent_token(rec,cfg=None):
+    live=AGENT_LIVE.get(rec["id"],{})
+    cams=[]
+    if cfg:
+        cams=[c["name"] for c in cfg.get("cameras",[])
+              if c.get("source_type")=="desktop_agent"
+              and c.get("agent_token_id")==rec["id"]]
+    return {"id":rec["id"],"label":rec.get("label",""),"created":rec.get("created",""),
+            "last_seen":live.get("last_seen") or rec.get("last_seen",""),
+            "hostname":live.get("hostname") or rec.get("hostname",""),
+            "os":live.get("os") or rec.get("os",""),
+            "agent_version":live.get("agent_version") or rec.get("agent_version",""),
+            "cameras":cams or rec.get("cameras",[]),
+            "token_masked":AGENT_TOKEN_PREFIX+"••••••••"}
+def authenticate_agent(cfg,token):
+    if not token or not token.startswith(AGENT_TOKEN_PREFIX): return None
+    digest=_token_hash(token)
+    for rec in cfg.get("agent_tokens",[]):
+        if hmac.compare_digest(rec.get("hash",""),digest): return rec
+    return None
+def agent_token_action(data):
+    cfg=load_config(); act=data.get("action","")
+    if act=="create":
+        rec,plain=create_agent_token(cfg,data.get("label",""))
+        save_config(cfg)
+        return {"ok":True,"message":"Desktop Agent token created — copy it now, it is shown only once.",
+                "token":plain,"agent_token":public_agent_token(rec,cfg)}
+    if act=="revoke":
+        rec=next((r for r in cfg.get("agent_tokens",[]) if r["id"]==data.get("id")),None)
+        if not rec: return {"ok":False,"error":"Token not found"}
+        cfg["agent_tokens"]=[r for r in cfg["agent_tokens"] if r["id"]!=rec["id"]]
+        AGENT_LIVE.pop(rec["id"],None)
+        audit_log(cfg,"agent_token_revoke",{"token_id":rec["id"],"label":rec.get("label","")})
+        save_config(cfg)
+        return {"ok":True,"message":"Token revoked — that desktop can no longer connect."}
+    if act=="list":
+        return {"ok":True,"agent_tokens":[public_agent_token(r,cfg)
+                                          for r in cfg.get("agent_tokens",[])]}
+    return {"ok":False,"error":"Unknown action"}
+def _agent_touch(cfg,rec,data,save=False):
+    now=time.strftime("%Y-%m-%d %H:%M:%S")
+    live=AGENT_LIVE.setdefault(rec["id"],{})
+    live.update(last_seen=now,hostname=(data.get("hostname") or live.get("hostname",""))[:80],
+                os=(data.get("os") or live.get("os",""))[:80],
+                agent_version=(data.get("agent_version") or live.get("agent_version",""))[:30])
+    if save or rec.get("last_seen","")[:13]!=now[:13]:
+        rec.update(last_seen=now,hostname=live["hostname"],os=live["os"],
+                   agent_version=live["agent_version"])
+        save_config(cfg)
+def agent_register(rec,data):
+    """Register/heartbeat from a Desktop Agent. Cameras are only created
+    when the desktop user confirmed (confirmed=true from the agent GUI /
+    explicit CLI flag). Idempotent by agent install id + device id."""
+    cfg=load_config()
+    rec=next((r for r in cfg.get("agent_tokens",[]) if r["id"]==rec["id"]),None)
+    if not rec: return {"ok":False,"error":"Token revoked"},401
+    _agent_touch(cfg,rec,data,save=True)
+    agent_id=(data.get("agent_id") or rec["id"])[:80]
+    devices=data.get("cameras") or []
+    if devices and not data.get("confirmed"):
+        return {"ok":False,"error":"confirmation_required",
+                "message":"Confirm on the desktop before KirraNVR adds its camera."},403
+    out=[]
+    for dev in devices[:16]:
+        device_id=str(dev.get("device_id") or dev.get("name") or "")[:120]
+        if not device_id: continue
+        existing=next((c for c in cfg["cameras"]
+                       if c.get("source_type")=="desktop_agent"
+                       and c.get("agent_id")==agent_id
+                       and c.get("agent_device_id")==device_id),None)
+        record=bool(dev.get("record",data.get("record",False)))
+        if existing:
+            existing["agent_token_id"]=rec["id"]; existing["agent_confirmed"]=True
+            if dev.get("name"): existing["agent_device_name"]=str(dev["name"])[:80]
+            if dev.get("location"): existing["location"]=str(dev["location"])[:80]
+            out.append(public_camera(existing)); continue
+        cam,err=validate_camera({
+            "name":dev.get("name") or f"{data.get('hostname','Desktop')} webcam",
+            "brand":"Desktop webcam","host":data.get("hostname",""),
+            "location":dev.get("location") or data.get("location",""),
+            "source_type":"desktop_agent","agent_id":agent_id,
+            "agent_device_id":device_id,
+            "agent_device_name":str(dev.get("name") or "")[:80],
+            "agent_confirmed":True,
+            "record_mode":"always" if record else "off",
+            "retention_days":cfg.get("retention_days",14),"enabled":True})
+        if err: continue
+        cam["agent_token_id"]=rec["id"]
+        cfg["cameras"].append(cam)
+        audit_log(cfg,"agent_camera_register",{"camera_id":cam["id"],
+            "camera_name":cam["name"],"token_id":rec["id"]})
+        out.append(public_camera(cam))
+    rec["cameras"]=[c["name"] for c in cfg["cameras"]
+                    if c.get("agent_token_id")==rec["id"]]
+    save_config(cfg)
+    return {"ok":True,"message":"Desktop Agent connected.","cameras":out,
+            "server_version":VERSION},200
+def agent_heartbeat(rec,data):
+    cfg=load_config()
+    rec=next((r for r in cfg.get("agent_tokens",[]) if r["id"]==rec["id"]),None)
+    if not rec: return {"ok":False,"error":"Token revoked"},401
+    _agent_touch(cfg,rec,data)
+    cams=[{"id":c["id"],"name":c["name"],"device_id":c.get("agent_device_id",""),
+           "enabled":c.get("enabled",True),"record_mode":c.get("record_mode","off")}
+          for c in cfg["cameras"] if c.get("agent_token_id")==rec["id"]]
+    return {"ok":True,"cameras":cams,"server_version":VERSION},200
+def _agent_camera(cfg,rec,device_id):
+    return next((c for c in cfg["cameras"]
+                 if c.get("source_type")=="desktop_agent"
+                 and c.get("agent_token_id")==rec["id"]
+                 and c.get("agent_device_id")==device_id),None)
+def agent_set_state(rec,data):
+    cfg=load_config(); cam=_agent_camera(cfg,rec,str(data.get("device_id") or ""))
+    if not cam: return {"ok":False,"error":"Desktop camera not registered"},404
+    state=data.get("state") if data.get("state") in ("live","paused","stopped") else "live"
+    fr=DESKTOP_FRAMES.setdefault(cam["id"],{})
+    fr["state"]=state
+    if state in ("paused","stopped"):
+        fr.pop("jpeg",None)   # privacy: drop the last frame immediately
+        if cam["id"] in RECORDERS: stop_recording(cam["id"])
+    return {"ok":True,"state":state},200
+def agent_ingest_frame(rec,device_id,jpeg):
+    if not jpeg or len(jpeg)>AGENT_FRAME_MAX:
+        return {"ok":False,"error":"Frame too large (max 2 MB)"},413
+    if jpeg[:2]!=b"\xff\xd8" or jpeg[-2:]!=b"\xff\xd9":
+        return {"ok":False,"error":"Frame must be a JPEG image"},400
+    now=time.time()
+    times=[t for t in AGENT_FRAME_TIMES.get(rec["id"],[]) if now-t<1.0]
+    if len(times)>=AGENT_FRAME_RATE:
+        AGENT_FRAME_TIMES[rec["id"]]=times
+        return {"ok":False,"error":"Frame rate limit — slow down"},429
+    times.append(now); AGENT_FRAME_TIMES[rec["id"]]=times
+    cfg=load_config(); cam=_agent_camera(cfg,rec,device_id)
+    if not cam: return {"ok":False,"error":"Desktop camera not registered — register first"},404
+    if not cam.get("enabled",True):
+        return {"ok":False,"error":"Camera is disabled in KirraNVR"},403
+    fr=DESKTOP_FRAMES.setdefault(cam["id"],{})
+    if fr.get("state") in ("paused","stopped"):
+        return {"ok":False,"error":"Camera is paused on the desktop"},409
+    fr.update(jpeg=jpeg,ts=now,state="live")
+    return {"ok":True,"camera_id":cam["id"]},200
 
 def make_preview(url, username="", password="", sub_rtsp="", snapshot_url="", name="Camera"):
     now=time.time()
@@ -1224,6 +1548,8 @@ def preview_cam(token):
     return rec["cam"]
 def test_stream(url, username="", password="", sub_rtsp="", snapshot_url="", name="Camera"):
     """Probe an RTSP URL: OPTIONS + ffmpeg frame grab if available."""
+    if (url or "").startswith("desktop://"):
+        return {"ok":True,"message":"💻 Desktop Agent camera — live frames come from the agent on that computer (pause/stop there for privacy)."}
     if DEMO:
         return {"ok":True,"message":"DEMO: stream looks good (simulated)","codec":"h264","resolution":"1920x1080","preview_url":(pv:=make_preview(url,username,password,sub_rtsp,snapshot_url,name)),"preview_snapshot_url":pv.replace("/live","/snapshot")}
     full = url
@@ -1303,7 +1629,10 @@ def should_record(cam, when=None):
     return True   # always + motion (motion gating is phase 2; record meanwhile)
 
 def recording_dir(cfg, cam):
-    safe = re.sub(r"[^A-Za-z0-9_-]+","-",cam["name"]).strip("-") or cam["id"]
+    # record_dir is pinned at add/first-edit so renaming a camera never
+    # orphans its recordings/history.
+    safe = re.sub(r"[^A-Za-z0-9_-]+","-",
+                  cam.get("record_dir") or cam["name"]).strip("-") or cam["id"]
     return Path(cfg.get("storage_path","/srv/kirranvr")) / safe
 
 def _redact(text):
@@ -1366,6 +1695,48 @@ def _rec_fail(cam, error):
     h["restarts"] = h.get("restarts",0)+1
     return {"ok":False,"error":error}
 
+def desktop_record_cmd(ffmpeg,out,fps=5):
+    """MJPEG frames piped from the Desktop Agent frame buffer into the
+    same 10-minute MP4 segment machinery as RTSP cameras."""
+    return [ffmpeg,"-hide_banner","-loglevel","error","-f","image2pipe",
+        "-framerate",str(fps),"-i","-","-an","-vf","scale='min(1280,iw)':-2,format=yuv420p",
+        "-c:v","libx264","-preset","veryfast","-crf","26","-maxrate","1500k",
+        "-bufsize","3000k","-g",str(fps*10),
+        "-f","segment","-segment_time","600","-segment_format","mp4",
+        "-segment_format_options","movflags=+frag_keyframe+empty_moov+default_base_moof",
+        "-reset_timestamps","1","-strftime","1",str(out/"%Y-%m-%d_%H-%M-%S.mp4")]
+def _desktop_frame_for_recording(cam_id,now=None):
+    fr=DESKTOP_FRAMES.get(cam_id,{})
+    if fr.get("state") in ("paused","stopped") or not fr.get("jpeg"): return None
+    if (now or time.time())-fr.get("ts",0)>15: return None
+    return fr["jpeg"]
+class DesktopRecorder:
+    """Feeds latest agent frames to ffmpeg at a steady fps. Paused/stale
+    frames are never written; privacy pause stops feeding at once."""
+    def __init__(self,cam,proc,fps=5):
+        self.cam=cam; self.proc=proc; self.fps=fps; self._stop=False
+        self.thread=threading.Thread(target=self._feed,daemon=True)
+    def start(self): self.thread.start(); return self
+    def poll(self): return self.proc.poll()
+    def _feed(self):
+        interval=1.0/self.fps
+        while not self._stop and self.proc.poll() is None:
+            jpeg=_desktop_frame_for_recording(self.cam["id"])
+            if jpeg:
+                try:
+                    self.proc.stdin.write(jpeg); self.proc.stdin.flush()
+                except (BrokenPipeError,OSError): break
+            time.sleep(interval)
+    def terminate(self):
+        self._stop=True
+        try:
+            if self.proc.stdin: self.proc.stdin.close()
+        except OSError: pass
+        if self.proc.poll() is None: self.proc.terminate()
+    def wait(self,timeout=None): return self.proc.wait(timeout=timeout)
+    def kill(self):
+        self._stop=True; self.proc.kill()
+
 def start_recording(cam, cfg=None, force=False):
     cfg = cfg or load_config()
     if DEMO: return {"ok":True,"message":f"DEMO: recording {cam['name']} (simulated)"}
@@ -1377,6 +1748,21 @@ def start_recording(cam, cfg=None, force=False):
     if not ffmpeg: return _rec_fail(cam,"ffmpeg not installed — run the KirraNVR installer")
     out = recording_dir(cfg,cam); out.mkdir(parents=True,exist_ok=True)
     cleanup_empty_recordings(cfg)
+    if cam.get("source_type")=="desktop_agent":
+        if not cam.get("agent_confirmed"):
+            return _rec_fail(cam,"Desktop camera not confirmed on the desktop yet")
+        if not encoder_available(ffmpeg,"libx264"):
+            return _rec_fail(cam,"ffmpeg on this NAS has no libx264 encoder for Desktop Agent recording")
+        log_path=out/".ffmpeg.log"
+        logf=open(log_path,"ab")
+        proc=subprocess.Popen(desktop_record_cmd(ffmpeg,out),
+                              stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=logf)
+        RECORDERS[cam["id"]]=DesktopRecorder(cam,proc).start()
+        REC_BACKOFF.pop(cam["id"],None)
+        REC_HEALTH[cam["id"]]={"state":"recording","since":time.time(),"last_error":"",
+            "restarts":REC_HEALTH.get(cam["id"],{}).get("restarts",0),
+            "quality":"desktop","codec":"desktop webcam H.264 (agent frames)"}
+        return {"ok":True,"message":f"Recording {cam['name']} to {out} (Desktop Agent frames)"}
     url = _cam_rtsp(cam, cam["main_rtsp"])
     vcodec, acodec, err = probe_codecs(url)
     if err: return _rec_fail(cam, err)
@@ -1658,7 +2044,25 @@ def _ffmpeg_frame(ffmpeg,url,timeout=8):
         if r.returncode==0 and r.stdout[:2]==b"\xff\xd8": return r.stdout
     except Exception: pass
     return None
+def _desktop_placeholder(cam,state):
+    label={"paused":"⏸ Paused on the desktop (privacy)",
+           "stopped":"⏹ Stopped on the desktop",
+           "stale":"⚠️ Desktop Agent frame is stale",
+           "offline":"💻 Desktop Agent offline — start the agent on that computer"}.get(state,state)
+    svg=(f'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360">'
+      f'<rect width="100%" height="100%" fill="#241a45"/>'
+      f'<text x="50%" y="46%" fill="#fff" font-family="sans-serif" font-size="23" text-anchor="middle">{html.escape(cam["name"])}</text>'
+      f'<text x="50%" y="57%" fill="#ffd" font-family="sans-serif" font-size="16" text-anchor="middle">{html.escape(label)}</text></svg>').encode()
+    return svg,"image/svg+xml"
 def snapshot(cam,strict=False):
+    if cam and cam.get("source_type")=="desktop_agent" and not DEMO:
+        fr=DESKTOP_FRAMES.get(cam["id"],{})
+        if fr.get("state") in ("paused","stopped"):
+            return (None,None) if strict else _desktop_placeholder(cam,fr["state"])
+        jpeg=_desktop_frame_for_recording(cam["id"])
+        if jpeg: return jpeg,"image/jpeg"
+        if strict: return None,None
+        return _desktop_placeholder(cam,"stale" if fr.get("jpeg") else "offline")
     if DEMO or not cam: return demo_svg(cam["name"] if cam else "Camera"), "image/svg+xml"
     ffmpeg=shutil.which("ffmpeg")
     urls=[]
@@ -1749,6 +2153,13 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .dlg{background:#241a45;border:1px solid #4a3a7d;border-radius:16px;padding:20px;max-width:440px;width:100%;
  box-shadow:0 16px 48px rgba(0,0,0,.55)} .dlg p{margin:0 0 16px;line-height:1.45}
 .dlg .row{justify-content:flex-end}
+.dlg.wide{max-width:780px;max-height:92vh;overflow:auto;text-align:left}
+.editGrid{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px}
+.editGrid label{display:block}.editGrid input,.editGrid select{width:calc(100% - 26px)}
+@media(max-width:640px){.editGrid{grid-template-columns:1fr}}
+.badge{display:inline-block;background:#33265e;border:1px solid #4a3a7d;border-radius:999px;padding:1px 9px;font-size:12px}
+.badge.off{background:#5a2030}.badge.live{background:#1e4d33}.badge.pause{background:#5a4a1e}
+.tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
 <header><b>📹 KirraNVR</b><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
@@ -1854,6 +2265,7 @@ records — it is stored privately on this NAS and shown masked.</p>
 
 <section class=tabpane id=pane-settings>
 <nav class=tabs id=setTabs><button data-stab=rec class=on>Recording</button>
+<button data-stab=agent>💻 Desktop Agent</button>
 <button data-stab=alertcfg>Alerts</button><button data-stab=about>About</button></nav>
 <div class=card id=stab-rec><h3>Recording & storage</h3>
 <div class=row><label>Record to (pool/share folder)</label><input id=storage size=30>
@@ -1865,6 +2277,21 @@ records — it is stored privately on this NAS and shown masked.</p>
 <button class=ghost onclick=saveSettings(true)>Apply keep-days to all cameras</button></div>
 <p class=muted>Each camera below has its own <b>Keep days</b>, which overrides the default above — moving the slider alone does not change existing cameras. Per-camera <b>Quality</b> (Original / H.265 / Web 720p) is on each camera card; the same settings in the KirraNAS KirraNVR module sync here automatically.</p>
 <div id=camSettings></div></div>
+<div class=card id=stab-agent style=display:none><h3>💻 Desktop Agent — your computer's webcam in KirraNVR</h3>
+<p class=muted>KirraNVR's own integration: install the small <b>KirraNVR Desktop Agent</b> on a
+Windows/Mac/Linux computer and its webcam (or any connected camera) becomes a KirraNVR camera —
+live view, snapshot and recording to your NAS. Nothing streams until you <b>confirm on that
+desktop</b>, and Pause/Stop there stops it instantly (privacy). Tokens are generated here in
+KirraNVR (KirraNAS does not mint them), shown <b>once</b>, and stored only as a hash — revoke
+any time. Agent download/build instructions: <b>agent/README.md</b> in the KirraNVR repo
+(Windows EXE/MSI built by Rasel for releases).</p>
+<div class=row><label>Token label</label><input id=agentLabel placeholder="e.g. Study PC" size=22>
+<button onclick=createAgentToken()>➕ Create token</button></div>
+<div id=agentTokenOnce></div><div id=agentTokenList class=muted>Loading…</div>
+<p class=muted>Steps: 1) Create a token here and copy it. 2) Run the Desktop Agent on that
+computer, paste the KirraNVR address + token. 3) Pick the camera, confirm — it appears in
+Live view. Use HTTPS / Tailscale for the KirraNVR address where possible; the agent warns
+before accepting a self-signed certificate.</p></div>
 <div class=card id=stab-alertcfg style=display:none><h3>Alert delivery</h3>
 <div class=row><input id=webhook placeholder="Webhook URL (optional)" size=42>
 <input id=email placeholder="Alert email (optional)" size=28>
@@ -1874,7 +2301,7 @@ records — it is stored privately on this NAS and shown masked.</p>
 Open source · No limitations · No subscription. Only record cameras you own or may monitor.
 Put cameras on a separate VLAN with no internet where possible.</p></div></section>
 </main><script>
-const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[];
+const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[];
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 /* In-app status: floating toast + dialog — never browser alert/confirm/prompt popups. */
@@ -1923,7 +2350,7 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-'+b.dataset.tab));});
 document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
- ['rec','alertcfg','about'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
+ ['rec','agent','alertcfg','about'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 function wizStep(n){document.querySelectorAll('#wizSteps .step').forEach((e,i)=>{
  e.className='step'+(i<n-1?' done':i==n-1?' on':'');});}
 let gridCols=2,gridRows=0,gridPageNo=0;
@@ -2009,7 +2436,9 @@ function renderLive(){
  const per=gridPerPage();const shown=per?cams.slice(gridPageNo*per,(gridPageNo+1)*per):cams;
  $('#live').innerHTML=shown.length?shown.map(c=>{const off=c.record_health&&c.record_health.state=='error';
   return `<div class="card cam" draggable=true data-id="${c.id}">
-  <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${c.source_nvr?'🗄️ '+esc(c.nvr_name)+' · ':''}${esc(c.brand)} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span></div>
+  <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${c.source_nvr?'🗄️ '+esc(c.nvr_name)+' · ':''}${esc(c.brand)}${c.location?' · 📍 '+esc(c.location):''} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span>
+  ${c.enabled===false?'<span class="badge off">⏸ Disabled</span>':''}
+  ${c.source_type=='desktop_agent'?`<span class="badge ${c.desktop_state=='live'?'live':c.desktop_state=='paused'?'pause':'off'}">💻 Desktop Agent · ${esc(c.desktop_state||'offline')}</span>`:''}</div>
   <div class=muted>${identLine(c)}</div><div class=muted id=cammsg-${c.id}></div>
   ${c.record_health&&c.record_health.state=='error'?`<div class=health-err>⚠️ Recording problem: ${esc(c.record_health.last_error)}${c.record_health.retry_in_s?' (retrying automatically)':''}</div>`:''}
   <div class=preview><img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt=""
@@ -2023,6 +2452,7 @@ function renderLive(){
   <button class=ghost onclick="refreshSnap(this,'${c.id}')">↻ Snapshot</button>
   <a href="/api/cameras/${c.id}/live" target=_blank><button class=ghost>▶ Live</button></a>
   <button class=ghost onclick="rec('${c.id}','${c.recording?'stop':'start'}')">${c.recording?'⏹ Stop':'🔴 Record'}</button>
+  <button class=ghost onclick="openEdit('${c.id}')">✏️ Edit</button>
   <button class=danger onclick="delCam('${c.id}')">Remove</button></div>${ptzHtml(c.id)}</div></div>`}).join('')
   :'<div class=card>No cameras yet — open <b>➕ Add camera</b> and press Discover. 👇</div>';
  document.querySelectorAll('#live .cam').forEach(el=>{
@@ -2031,6 +2461,7 @@ function renderLive(){
    if(drag&&drag!=el)el.parentNode.insertBefore(drag,el);};});
 }
 async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
+ brands=s.brands||[];agentTokens=s.agent_tokens||[];renderAgentTokens();
  $('#who').textContent=s.user||'';renderNvrs();
  $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;
  $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
@@ -2049,7 +2480,11 @@ async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs
   <label><input type=checkbox id=mot-${c.id} ${c.detect.motion?'checked':''}> motion</label>
   <label><input type=checkbox id=per-${c.id} ${c.detect.person?'checked':''}> person AI</label>
   <label><input type=checkbox id=veh-${c.id} ${c.detect.vehicle?'checked':''}> vehicle AI</label>
-  <button onclick="saveCam('${c.id}')">Save</button></div>
+  <button onclick="saveCam('${c.id}')">Save</button>
+  <button class=ghost onclick="openEdit('${c.id}')">✏️ Edit camera</button>
+  ${c.enabled===false?'<span class="badge off">⏸ Disabled</span>':''}
+  ${c.source_type=='desktop_agent'?'<span class=badge>💻 Desktop Agent</span>':''}
+  ${c.location?'<span class=muted>📍 '+esc(c.location)+'</span>':''}</div>
   <div class=row id=hours-${c.id}>${[...Array(24).keys()].map(h=>
    `<span class="hour ${c.schedule_hours.includes(h)?'on':''}" onclick=this.classList.toggle('on')>${h}</span>`).join('')}</div>
   <div class=muted id=qualhelp-${c.id}></div>
@@ -2212,6 +2647,126 @@ async function manualAdd(){const r=await api('/api/cameras',{action:'add',name:$
 async function testManual(){$('#manualMsg').textContent='Testing stream…';
  const r=await api('/api/test',{url:$('#mUrl').value,name:$('#mName').value||'Camera',username:$('#mUser').value,password:$('#mPass').value});
  showPreview($('#manualMsg'),r);}
+function rewriteUrlHost(u,oldHost,newHost,newPort){try{const x=new URL(u);
+ if(x.hostname!=oldHost)return u;x.hostname=newHost;if(newPort)x.port=newPort;
+ x.username='';x.password='';return x.toString();}catch(e){return u;}}
+let editTestFailed=false,editSaveAnyway=false;
+function openEdit(id){const c=cams.find(x=>x.id==id);if(!c)return;
+ editTestFailed=false;editSaveAnyway=false;
+ const desktop=c.source_type=='desktop_agent';
+ const ov=document.createElement('div');ov.className='dlgOverlay';ov.id='editOverlay';
+ const brandOpts=[...new Set([...(brands||[]),c.brand,'Desktop webcam'])].map(b=>
+  `<option ${b==c.brand?'selected':''}>${esc(b)}</option>`).join('');
+ ov.innerHTML=`<div class="dlg wide" role=dialog aria-modal=true aria-label="Edit camera">
+ <h3 style=margin-top:0>✏️ Edit camera — ${esc(c.name)}</h3>
+ <p class=muted>Recordings, history, layout and camera identity are kept. Changing
+ host/port rewrites the stream URLs below (paths preserved) — or type full URLs yourself.
+ Password: leave blank to keep the current one; it is never shown.</p>
+ <div class=editGrid>
+ <label>Name<input id=eName value="${esc(c.name)}"></label>
+ <label>Brand<select id=eBrand>${brandOpts}</select></label>
+ <label>Host / IP<input id=eHost value="${esc(c.host||c.ip||'')}" ${desktop?'disabled':''}></label>
+ <label>RTSP port<input id=ePort type=number min=1 max=65535 value="${c.rtsp_port||554}" ${desktop?'disabled':''}></label>
+ <label>Username<input id=eUser value="${esc(c.username||'')}" autocomplete=off></label>
+ <label>Password (blank = keep current)<input id=ePass type=password placeholder="•••••••• (unchanged)" autocomplete=new-password></label>
+ <label>Location / room<input id=eLoc value="${esc(c.location||'')}" placeholder="e.g. Front door, Study"></label>
+ <label>Enabled<select id=eEnabled><option value=1 ${c.enabled!==false?'selected':''}>✅ Enabled</option>
+ <option value=0 ${c.enabled===false?'selected':''}>⏸ Disabled (no live/record)</option></select></label>
+ </div>
+ <label style=display:block>Main stream URL<input id=eMain style="width:calc(100% - 26px)" value="${esc(c.main_rtsp||'')}" ${desktop?'disabled':''}></label>
+ <label style=display:block>Sub stream URL (optional)<input id=eSub style="width:calc(100% - 26px)" value="${esc(c.sub_rtsp||'')}" ${desktop?'disabled':''}></label>
+ <label style=display:block>Snapshot URL (optional)<input id=eSnap style="width:calc(100% - 26px)" value="${esc(c.snapshot_url||'')}" ${desktop?'disabled':''}></label>
+ <div class=editGrid>
+ <label>ONVIF<select id=eOnvif><option value=1 ${c.onvif_enabled!==false?'selected':''}>Enabled</option>
+ <option value=0 ${c.onvif_enabled===false?'selected':''}>Disabled</option></select></label>
+ <label>ONVIF port<input id=eOnvifPort type=number min=1 max=65535 value="${c.onvif_port||80}"></label>
+ <label>ONVIF address (xaddr, optional)<input id=eOnvifX value="${esc(c.onvif_xaddr||'')}" placeholder="http://host/onvif/device_service"></label>
+ <label>Record mode<select id=eMode>${['always','schedule','motion','off'].map(m=>`<option ${c.record_mode==m?'selected':''}>${m}</option>`).join('')}</select></label>
+ <label>Quality<select id=eQual>${Object.entries(QUALITIES).map(([k,v])=>`<option value=${k} ${(c.record_quality||'original')==k?'selected':''}>${v.label}</option>`).join('')}</select></label>
+ <label>Keep days<input id=eRet type=number min=1 max=365 value="${c.retention_days||14}"></label>
+ </div>
+ ${desktop?'<p class=muted>💻 Desktop Agent camera: stream comes from the agent on that computer; pause/stop there for privacy. Host/stream fields are managed by the agent.</p>':''}
+ <div id=eMsg class=muted></div>
+ <div class=row style="justify-content:flex-end;margin-top:12px">
+ <button class=ghost data-a=cancel>Cancel</button>
+ <button class=ghost data-a=test>🔍 Test connection</button>
+ <button data-a=save>💾 Save changes</button></div></div>`;
+ document.body.appendChild(ov);pwEyes(ov);
+ const oldHost=c.host||c.ip||'';
+ const hostPortChanged=()=>{const nh=ov.querySelector('#eHost').value.trim(),
+   np=ov.querySelector('#ePort').value;
+  ['#eMain','#eSub'].forEach(sel=>{const el=ov.querySelector(sel);
+   el.value=rewriteUrlHost(el.value,oldHost,nh,np);});
+  const sn=ov.querySelector('#eSnap');
+  sn.value=rewriteUrlHost(sn.value,oldHost,nh,'');};
+ ov.querySelector('#eHost').addEventListener('change',hostPortChanged);
+ ov.querySelector('#ePort').addEventListener('change',hostPortChanged);
+ const close=()=>{document.removeEventListener('keydown',key);ov.remove();};
+ const key=e=>{if(e.key=='Escape')close();};
+ document.addEventListener('keydown',key);
+ ov.onclick=e=>{if(e.target==ov)close();};
+ ov.querySelector('[data-a=cancel]').onclick=close;
+ const form=()=>({action:'update',edit:true,id:c.id,
+  name:ov.querySelector('#eName').value,brand:ov.querySelector('#eBrand').value,
+  host:ov.querySelector('#eHost').value,ip:ov.querySelector('#eHost').value,
+  rtsp_port:ov.querySelector('#ePort').value,
+  username:ov.querySelector('#eUser').value,password:ov.querySelector('#ePass').value,
+  location:ov.querySelector('#eLoc').value,
+  enabled:ov.querySelector('#eEnabled').value=='1',
+  main_rtsp:ov.querySelector('#eMain').value,sub_rtsp:ov.querySelector('#eSub').value,
+  snapshot_url:ov.querySelector('#eSnap').value,
+  onvif_enabled:ov.querySelector('#eOnvif').value=='1',
+  onvif_port:ov.querySelector('#eOnvifPort').value,
+  onvif_xaddr:ov.querySelector('#eOnvifX').value,
+  record_mode:ov.querySelector('#eMode').value,
+  record_quality:ov.querySelector('#eQual').value,
+  retention_days:ov.querySelector('#eRet').value,
+  schedule_hours:c.schedule_hours,detect:c.detect});
+ ov.querySelector('[data-a=test]').onclick=async ev=>{const f=form(),msg=ov.querySelector('#eMsg');
+  ev.target.disabled=true;ev.target.textContent='🔍 Testing…';msg.textContent='Testing stream…';
+  const r=await api('/api/test',{url:f.main_rtsp,sub_rtsp:f.sub_rtsp,
+   snapshot_url:f.snapshot_url,name:f.name,username:f.username,
+   password:f.password||''});
+  ev.target.disabled=false;ev.target.textContent='🔍 Test connection';
+  editTestFailed=!r.ok;editSaveAnyway=false;
+  ov.querySelector('[data-a=save]').textContent='💾 Save changes';
+  showPreview(msg,r);
+  if(!r.ok&&!f.password){const d=document.createElement('div');
+   d.textContent='Note: test used a blank password (the saved password is never shown). Type the camera password above to test with it, or Save anyway to keep the saved password.';
+   msg.appendChild(d);}};
+ ov.querySelector('[data-a=save]').onclick=async ev=>{
+  if(editTestFailed&&!editSaveAnyway){editSaveAnyway=true;
+   ev.target.textContent='⚠️ Test failed — Save anyway';
+   ov.querySelector('#eMsg').textContent='⚠️ The test did not pass. Check host/credentials, or press Save anyway if you are sure (e.g. camera is offline right now).';
+   return;}
+  ev.target.disabled=true;ev.target.textContent='💾 Saving…';
+  const r=await api('/api/cameras',form());
+  ev.target.disabled=false;ev.target.textContent='💾 Save changes';
+  notify(r);if(r.ok){close();load();}};
+ ov.querySelector('#eName').focus();}
+function renderAgentTokens(){const el=document.getElementById('agentTokenList');if(!el)return;
+ el.innerHTML=agentTokens.length?agentTokens.map(t=>`<div class=card style="margin:8px 0">
+  <div class=row><b>💻 ${esc(t.label)}</b><span class=muted>${esc(t.token_masked)} · created ${esc(t.created)}
+  ${t.hostname?' · '+esc(t.hostname):''}${t.os?' · '+esc(t.os):''}
+  ${t.agent_version?' · agent '+esc(t.agent_version):''}
+  · last seen ${esc(t.last_seen||'never')}
+  ${t.cameras&&t.cameras.length?' · cameras: '+esc(t.cameras.join(', ')):''}</span>
+  <span style=flex:1></span><button class=danger onclick="revokeAgentToken('${t.id}')">Revoke</button></div></div>`).join('')
+ :'<p>No Desktop Agent tokens yet — create one above for each computer.</p>';}
+async function createAgentToken(){const r=await api('/api/agent-tokens',
+ {action:'create',label:$('#agentLabel').value});
+ if(!r.ok){notify(r);return;}
+ $('#agentTokenOnce').innerHTML=`<div class=card><b>🔑 Copy this token now — shown only once:</b>
+  <div class=tokenOnce id=agentTokenPlain></div>
+  <div class=row><button class=ghost onclick=copyAgentToken()>📋 Copy token</button>
+  <span class=muted>Paste it into the Desktop Agent on that computer. Anyone with this token can add that desktop's camera — keep it private.</span></div></div>`;
+ $('#agentTokenPlain').textContent=r.token;toast(r.message);load();}
+async function copyAgentToken(){const t=$('#agentTokenPlain').textContent;
+ try{await navigator.clipboard.writeText(t);toast('Token copied');}
+ catch(e){toast('Select the token text and copy manually','info');}}
+async function revokeAgentToken(id){if(await confirmDlg(
+ 'Revoke this Desktop Agent token? That computer will no longer be able to connect or stream.','Revoke token')){
+ const r=await api('/api/agent-tokens',{action:'revoke',id});notify(r);load();}}
 async function delCam(id){if(await confirmDlg('Remove this camera? Recordings are kept.','Remove camera')){
  const r=await api('/api/cameras',{action:'delete',id});notify(r);load();}}
 async function rec(id,a){const r=await api('/api/record',{id,action:a});notify(r);load();}
@@ -2462,6 +3017,8 @@ class Handler(BaseHTTPRequestHandler):
                 "setup":setup_state(cfg),"alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2,"rows":0}),"brands":[p["brand"] for p in PROFILES],
                 "nvrs":[public_nvr(d,cfg) for d in cfg.get("nvrs",[])],
                 "nvr_brands":[{"id":p["id"],"brand":p["brand"],"note":p["note"]} for p in NVR_PROFILES],
+                "agent_tokens":[public_agent_token(r,cfg) for r in cfg.get("agent_tokens",[])],
+                "audit":(cfg.get("audit") or [])[-30:],
                 "version":VERSION,"demo":DEMO})
         if path == "/api/browse":
             q=parse_qs(urlparse(self.path).query)
@@ -2552,6 +3109,17 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk); left-=len(chunk)
         except (BrokenPipeError,ConnectionResetError): pass
     def live_mjpeg(self, cam):
+        if cam.get("source_type")=="desktop_agent" and not DEMO:
+            self.send_response(200)
+            self.send_header("Content-Type","multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control","no-store"); self.end_headers()
+            try:
+                for _ in range(600):   # ~2 min at 5fps; browser reopens
+                    body,ctype=snapshot(cam)
+                    self.wfile.write(b"--frame\r\nContent-Type: "+ctype.encode()+b"\r\n\r\n"+body+b"\r\n")
+                    time.sleep(0.2)
+            except (BrokenPipeError,ConnectionResetError): pass
+            return
         if not DEMO:
             body,_=snapshot(cam,strict=True)
             if not body: return self.send_json({"error":"Preview unavailable — camera did not return a frame. Check camera-account username/password."},502)
@@ -2580,10 +3148,35 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
         except (BrokenPipeError,ConnectionResetError): pass
         finally: proc.terminate()
+    def _agent_auth(self):
+        token=""
+        auth=self.headers.get("Authorization","")
+        if auth.lower().startswith("bearer "): token=auth[7:].strip()
+        if not token: token=(self.headers.get("X-Kirra-Token") or "").strip()
+        return authenticate_agent(load_config(),token)
     def do_POST(self):
         path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length",0))
-        raw = self.rfile.read(length)
+        try: length = int(self.headers.get("Content-Length",0))
+        except ValueError: length=0
+        if length>AGENT_FRAME_MAX+65536:
+            return self.send_json({"ok":False,"error":"Request too large"},413)
+        raw = self.rfile.read(length) if length>0 else b""
+        if path.startswith("/api/agent/"):
+            rec=self._agent_auth()
+            if not rec: return self.send_json({"ok":False,"error":"Invalid or revoked Desktop Agent token"},401)
+            if path=="/api/agent/frame":
+                device_id=(self.headers.get("X-Kirra-Device-Id") or
+                           parse_qs(urlparse(self.path).query).get("device_id",[""])[0])
+                result,code=agent_ingest_frame(rec,device_id,raw)
+                return self.send_json(result,code)
+            try: data=json.loads(raw or b"{}")
+            except Exception: return self.send_json({"ok":False,"error":"JSON body required"},400)
+            fn={"/api/agent/register":agent_register,
+                 "/api/agent/heartbeat":agent_heartbeat,
+                 "/api/agent/state":agent_set_state}.get(path)
+            if not fn: return self.send_json({"ok":False,"error":"not found"},404)
+            result,code=fn(rec,data)
+            return self.send_json(result,code)
         if path == "/setup":
             cfg=load_config(); st=setup_state(cfg)
             if not st["needs_setup"] and not self.session():
@@ -2627,6 +3220,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/test":
             return self.send_json(test_stream(data.get("url",""),data.get("username",""),data.get("password",""),data.get("sub_rtsp",""),data.get("snapshot_url",""),data.get("name","Camera")))
         if path == "/api/cameras": return self.send_json(camera_action(data))
+        if path == "/api/agent-tokens": return self.send_json(agent_token_action(data))
         if path == "/api/nvrs": return self.send_json(nvr_action(data))
         if path == "/api/cameras/refresh": return self.send_json(refresh_cameras(data))
         if path == "/api/layout": return self.send_json(save_layout(data.get("order",[]),data.get("cols",2),data.get("rows",0)))
@@ -2637,7 +3231,10 @@ class Handler(BaseHTTPRequestHandler):
             cfg = load_config()
             cam = next((c for c in cfg["cameras"] if c["id"]==data.get("id")),None)
             if not cam: return self.send_json({"ok":False,"error":"camera not found"})
-            if data.get("action")=="start": return self.send_json(start_recording(cam,cfg,force=True))
+            if data.get("action")=="start":
+                if not cam.get("enabled",True):
+                    return self.send_json({"ok":False,"error":"Camera is disabled — enable it in Edit camera first"})
+                return self.send_json(start_recording(cam,cfg,force=True))
             return self.send_json(stop_recording(cam["id"]))
         return self.send_json({"error":"not found"},404)
 
@@ -2757,6 +3354,7 @@ def scheduler_loop():
                 # Lost camera (recorder failing): scan for its identity
                 # at a new IP at most every 10 minutes, in its own thread.
                 if (not DEMO and not cam.get("source_nvr")
+                        and cam.get("source_type")!="desktop_agent"
                         and cam.get("enabled", True) and should_record(cam)
                         and record_health(cam).get("state") == "error"
                         and time.time() - _AUTO_REFRESH.get(cam["id"], 0) > 600):
@@ -2766,6 +3364,7 @@ def scheduler_loop():
                 # Learn identity while reachable (hourly until a serial
                 # or UUID is stored; MAC alone only matches on-subnet).
                 if (not DEMO and not cam.get("source_nvr")
+                        and cam.get("source_type")!="desktop_agent"
                         and cam.get("enabled", True)
                         and not ((cam.get("identity") or {}).get("serial")
                                  or (cam.get("identity") or {}).get("onvif_uuid"))
@@ -2776,6 +3375,7 @@ def scheduler_loop():
                 # View-only camera: probe every 10 minutes so a DHCP
                 # move is still found and reconnected automatically.
                 if (not DEMO and not cam.get("source_nvr")
+                        and cam.get("source_type")!="desktop_agent"
                         and cam.get("enabled", True) and not should_record(cam)
                         and time.time() - _AUTO_PROBE.get(cam["id"], 0) > 600):
                     _AUTO_PROBE[cam["id"]] = time.time()

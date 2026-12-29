@@ -701,3 +701,244 @@ class OtherNvrTests(unittest.TestCase):
         for token in ("refreshNvr(this", "↻ Refresh / find new IP",
                       "applyNvrHost(this", "nvrmsg-"):
             self.assertIn(token, app.PAGE)
+
+class EditCameraTests(unittest.TestCase):
+    def setUp(self):
+        app.DEMO=True
+        app._DEMO_CFG={"cameras":[],"nvrs":[],"agent_tokens":[],"audit":[],
+            "storage_path":"/tmp/nvr","retention_days":14,"alerts":{},"oidc":{}}
+        app.DESKTOP_FRAMES.clear(); app.AGENT_LIVE.clear()
+        r=app.camera_action({"action":"add","name":"Front Door","brand":"TP-Link Tapo / VIGI",
+            "host":"192.168.22.50","rtsp_port":554,"username":"camuser",
+            "password":"s3cret-pw","main_rtsp":"rtsp://192.168.22.50:554/stream1",
+            "sub_rtsp":"rtsp://192.168.22.50:554/stream2",
+            "snapshot_url":"http://192.168.22.50/snapshot.jpg",
+            "identity":{"serial":"ABC123","mac":"aa:bb:cc:00:00:01"}})
+        self.assertTrue(r["ok"],r); self.cam=r["camera"]
+    def _edit(self,**kw):
+        base={"action":"update","edit":True,"id":self.cam["id"],
+              "name":"Front Door","brand":"TP-Link Tapo / VIGI",
+              "host":"192.168.22.50","rtsp_port":554,"username":"camuser",
+              "password":"","main_rtsp":"rtsp://192.168.22.50:554/stream1",
+              "sub_rtsp":"rtsp://192.168.22.50:554/stream2",
+              "snapshot_url":"http://192.168.22.50/snapshot.jpg",
+              "location":"","enabled":True,"onvif_enabled":True,"onvif_port":2020,
+              "record_mode":"always","record_quality":"original","retention_days":14}
+        base.update(kw); return app.camera_action(base)
+    def test_edit_preserves_id_password_identity_recordings(self):
+        r=self._edit(name="Porch",location="Front porch")
+        self.assertTrue(r["ok"],r)
+        cam=app.load_config()["cameras"][0]
+        self.assertEqual(cam["id"],self.cam["id"])
+        self.assertEqual(cam["password"],"s3cret-pw")      # blank = keep
+        self.assertEqual(cam["identity"]["serial"],"ABC123")
+        self.assertEqual(cam["record_dir"],"Front-Door")   # history kept
+        self.assertEqual(str(app.recording_dir(app.load_config(),cam)),
+                         "/tmp/nvr/Front-Door")
+        self.assertNotIn("s3cret-pw",str(r))
+        self.assertNotIn("password",r["camera"])
+    def test_edit_host_port_rewrites_urls_preserving_paths(self):
+        r=self._edit(host="192.168.22.99",rtsp_port=10554)
+        self.assertTrue(r["ok"],r); cam=app.load_config()["cameras"][0]
+        self.assertEqual(cam["main_rtsp"],"rtsp://192.168.22.99:10554/stream1")
+        self.assertEqual(cam["sub_rtsp"],"rtsp://192.168.22.99:10554/stream2")
+        self.assertEqual(cam["snapshot_url"],"http://192.168.22.99/snapshot.jpg")
+        self.assertEqual(cam["host"],"192.168.22.99")
+    def test_edit_full_url_typed_wins_and_password_change(self):
+        r=self._edit(main_rtsp="rtsp://10.0.0.7:554/live",password="new-pw-9")
+        self.assertTrue(r["ok"],r); cam=app.load_config()["cameras"][0]
+        self.assertEqual(cam["main_rtsp"],"rtsp://10.0.0.7:554/live")
+        self.assertEqual(cam["password"],"new-pw-9")
+        self.assertNotIn("new-pw-9",str(r))
+    def test_edit_duplicate_stream_excluding_self(self):
+        app.camera_action({"action":"add","name":"Other",
+            "main_rtsp":"rtsp://192.168.22.60:554/stream1"})
+        r=self._edit(main_rtsp="rtsp://192.168.22.60:554/stream1")
+        self.assertFalse(r["ok"]); self.assertIn("already added",r["error"])
+        self.assertTrue(self._edit()["ok"])   # same stream as self is fine
+    def test_edit_disabled_and_audit_no_secrets(self):
+        r=self._edit(enabled=False,password="another-secret")
+        self.assertTrue(r["ok"],r); cam=app.load_config()["cameras"][0]
+        self.assertFalse(cam["enabled"]); self.assertFalse(app.should_record(cam))
+        audit=app.load_config()["audit"]
+        self.assertTrue(any(a["action"]=="camera_update" and
+                            "enabled" in a["fields"] for a in audit))
+        self.assertNotIn("another-secret",str(audit))
+        self.assertNotIn("s3cret-pw",str(audit))
+        r=self._edit(enabled=True)
+        self.assertTrue(r["ok"]); self.assertTrue(app.should_record(
+            app.load_config()["cameras"][0]))
+    def test_edit_validation(self):
+        self.assertFalse(self._edit(host="bad host!")["ok"])
+        self.assertFalse(self._edit(rtsp_port=99999)["ok"])
+        self.assertFalse(self._edit(main_rtsp="http://x/")["ok"])
+        self.assertFalse(self._edit(sub_rtsp="http://x/")["ok"])
+    def test_public_camera_strips_url_credentials(self):
+        cam=dict(app.load_config()["cameras"][0])
+        cam["main_rtsp"]="rtsp://user:topsecret@192.168.22.50:554/stream1"
+        pub=app.public_camera(cam)
+        self.assertNotIn("topsecret",str(pub)); self.assertNotIn("password",pub)
+    def test_edit_ui_present(self):
+        for token in ("openEdit('","✏️ Edit","Edit camera","Test connection",
+                      "Save anyway","blank = keep current","eHost","eOnvif",
+                      "rewriteUrlHost"):
+            self.assertIn(token,app.PAGE)
+
+class DesktopAgentServerTests(unittest.TestCase):
+    JPEG=b"\xff\xd8"+b"\x00"*64+b"\xff\xd9"
+    def setUp(self):
+        app.DEMO=False
+        app._DEMO_CFG=None
+        # Use demo config store but non-demo snapshot path: emulate by
+        # pointing load/save at an in-memory cfg via DEMO flag toggling.
+        app.DEMO=True
+        app._DEMO_CFG={"cameras":[],"nvrs":[],"agent_tokens":[],"audit":[],
+            "storage_path":"/tmp/nvr","retention_days":14,"alerts":{},"oidc":{}}
+        app.DESKTOP_FRAMES.clear(); app.AGENT_LIVE.clear()
+        app.AGENT_FRAME_TIMES.clear()
+        r=app.agent_token_action({"action":"create","label":"Study PC"})
+        self.assertTrue(r["ok"],r); self.plain=r["token"]
+        self.rec=app.authenticate_agent(app.load_config(),self.plain)
+        self.assertIsNotNone(self.rec)
+    def _register(self,confirmed=True,record=True):
+        return app.agent_register(self.rec,{
+            "agent_id":"install-1","hostname":"study-pc","os":"Windows 11",
+            "agent_version":"0.3.0","confirmed":confirmed,
+            "cameras":[{"device_id":"dshow:HD Webcam","name":"Study webcam",
+                        "location":"Study","record":record}]})
+    def test_token_hashed_shown_once_and_revoke(self):
+        cfg=app.load_config()
+        self.assertNotIn(self.plain,str(cfg))          # hash only stored
+        pub=app.public_agent_token(cfg["agent_tokens"][0],cfg)
+        self.assertNotIn(self.plain,str(pub)); self.assertIn("••••",pub["token_masked"])
+        self.assertIsNone(app.authenticate_agent(cfg,"knvr_agent_wrong"))
+        self.assertIsNone(app.authenticate_agent(cfg,""))
+        r=app.agent_token_action({"action":"revoke","id":self.rec["id"]})
+        self.assertTrue(r["ok"])
+        self.assertIsNone(app.authenticate_agent(app.load_config(),self.plain))
+        audit=str(app.load_config()["audit"])
+        self.assertIn("agent_token_create",audit); self.assertNotIn(self.plain,audit)
+    def test_register_requires_confirmation_and_idempotent(self):
+        r,code=self._register(confirmed=False)
+        self.assertEqual(code,403); self.assertEqual(app.load_config()["cameras"],[])
+        r,code=self._register()
+        self.assertEqual(code,200); self.assertTrue(r["ok"])
+        cam=app.load_config()["cameras"][0]
+        self.assertEqual(cam["source_type"],"desktop_agent")
+        self.assertTrue(cam["agent_confirmed"]); self.assertEqual(cam["location"],"Study")
+        self.assertEqual(cam["record_mode"],"always")
+        r2,code=self._register()                        # reconnect: no dup
+        self.assertEqual(len(app.load_config()["cameras"]),1)
+        self.assertEqual(r2["cameras"][0]["id"],cam["id"])
+        self.assertNotIn(self.plain,str(r2))
+    def test_frame_ingest_snapshot_pause_privacy(self):
+        self._register(); cam=app.load_config()["cameras"][0]
+        app.DEMO=False
+        # load_config now reads disk; restore in-memory via DEMO for cfg
+        # operations but snapshot() needs non-demo: temporarily patch.
+        cfg=app._DEMO_CFG
+        orig_load,orig_save=app.load_config,app.save_config
+        app.load_config=lambda: cfg; app.save_config=lambda c: None
+        try:
+            r,code=app.agent_ingest_frame(self.rec,"dshow:HD Webcam",self.JPEG)
+            self.assertEqual(code,200)
+            body,ctype=app.snapshot(cam)
+            self.assertEqual(body,self.JPEG); self.assertEqual(ctype,"image/jpeg")
+            pub=app.public_camera(cam)
+            self.assertEqual(pub["desktop_state"],"live")
+            self.assertNotIn("agent_token_id",pub)
+            r,code=app.agent_set_state(self.rec,{"device_id":"dshow:HD Webcam",
+                                                 "state":"paused"})
+            self.assertTrue(r["ok"])
+            body,ctype=app.snapshot(cam)
+            self.assertIn(b"Paused",body)               # last frame dropped
+            r,code=app.agent_ingest_frame(self.rec,"dshow:HD Webcam",self.JPEG)
+            self.assertEqual(code,409)                  # paused: no frames
+        finally:
+            app.load_config,app.save_config=orig_load,orig_save
+            app.DEMO=True
+    def test_frame_validation_and_unknown_device(self):
+        self._register()
+        r,code=app.agent_ingest_frame(self.rec,"dshow:HD Webcam",b"notjpeg")
+        self.assertEqual(code,400)
+        r,code=app.agent_ingest_frame(self.rec,"dshow:HD Webcam",
+                                      b"\xff\xd8"+b"x"*(app.AGENT_FRAME_MAX+1)+b"\xff\xd9")
+        self.assertEqual(code,413)
+        r,code=app.agent_ingest_frame(self.rec,"dshow:Nope",self.JPEG)
+        self.assertEqual(code,404)
+    def test_desktop_record_cmd_and_frame_gate(self):
+        from pathlib import Path as P
+        cmd=app.desktop_record_cmd("ffmpeg",P("/tmp/nvr/Study"))
+        joined=" ".join(cmd)
+        self.assertIn("image2pipe",joined); self.assertIn("libx264",joined)
+        self.assertIn("segment",joined)
+        self.assertIsNone(app._desktop_frame_for_recording("missing"))
+        app.DESKTOP_FRAMES["c1"]={"jpeg":self.JPEG,"ts":1000,"state":"live"}
+        self.assertEqual(app._desktop_frame_for_recording("c1",now=1005),self.JPEG)
+        self.assertIsNone(app._desktop_frame_for_recording("c1",now=2000))  # stale
+        app.DESKTOP_FRAMES["c1"]["state"]="paused"
+        self.assertIsNone(app._desktop_frame_for_recording("c1",now=1005))
+    def test_agent_ui_present(self):
+        for token in ("Desktop Agent","createAgentToken","revokeAgentToken",
+                      "shown only once","agentTokenList","KirraNAS does not mint"):
+            self.assertIn(token,app.PAGE)
+    def test_version_030(self):
+        self.assertEqual(app.VERSION,"0.3.0")
+
+class DesktopAgentClientTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        path=Path(__file__).resolve().parent.parent/"agent"/"kirranvr_agent.py"
+        spec=importlib.util.spec_from_file_location("kirranvr_agent",path)
+        cls.agent=importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.agent)
+    def test_parse_dshow(self):
+        text=('''[dshow @ 0] DirectShow video devices (some may be both video and audio devices)
+[dshow @ 0]  "Integrated Camera"
+[dshow @ 0]     Alternative name "@device_pnp_..."
+[dshow @ 0]  "USB HD Webcam"
+[dshow @ 0] DirectShow audio devices
+[dshow @ 0]  "Microphone Array"''')
+        devs=self.agent.parse_dshow_devices(text)
+        self.assertEqual([d["name"] for d in devs],
+                         ["Integrated Camera","USB HD Webcam"])
+    def test_parse_avfoundation(self):
+        text=('''[AVFoundation indev] AVFoundation video devices:
+[AVFoundation indev] [0] FaceTime HD Camera
+[AVFoundation indev] [1] Capture screen 0
+[AVFoundation indev] AVFoundation audio devices:
+[AVFoundation indev] [0] MacBook Microphone''')
+        devs=self.agent.parse_avfoundation_devices(text)
+        self.assertEqual(devs[0]["name"],"FaceTime HD Camera")
+        self.assertEqual(devs[0]["index"],0); self.assertEqual(len(devs),2)
+    def test_parse_v4l2(self):
+        text=("HD Webcam (usb-0000:00:14.0-1):\n\t/dev/video0\n\t/dev/video1\n"
+              "Integrated Camera:\n\t/dev/video2\n")
+        devs=self.agent.parse_v4l2_devices(text)
+        self.assertEqual(devs[0]["name"],"HD Webcam")
+        self.assertEqual(devs[0]["path"],"/dev/video0")
+        self.assertEqual(devs[-1]["name"],"Integrated Camera")
+    def test_config_roundtrip_and_token_not_printed(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/"agent.json"
+            cfg=self.agent.load_agent_config(path)
+            cfg.update(server="https://nas:8448",token="knvr_agent_test",
+                       name="Study",confirmed=True)
+            self.agent.save_agent_config(cfg,path)
+            back=self.agent.load_agent_config(path)
+            self.assertEqual(back["server"],"https://nas:8448")
+            self.assertTrue(back["agent_id"])
+            if os.name=="posix":
+                self.assertEqual(oct(path.stat().st_mode)[-3:],"600")
+    def test_jpeg_stream_split_and_ffmpeg_cmd(self):
+        import io
+        frames=list(self.agent.iter_jpeg_frames(
+            io.BytesIO(b"junk\xff\xd8aaa\xff\xd9\xff\xd8bb\xff\xd9tail")))
+        self.assertEqual(frames,[b"\xff\xd8aaa\xff\xd9",b"\xff\xd8bb\xff\xd9"])
+        cmd=self.agent.ffmpeg_capture_cmd(
+            {"kind":"dshow","name":"USB HD Webcam"},5)
+        self.assertIn("video=USB HD Webcam",cmd)
+        cmd=self.agent.ffmpeg_capture_cmd(
+            {"kind":"v4l2","path":"/dev/video2","index":2},5)
+        self.assertIn("/dev/video2",cmd)

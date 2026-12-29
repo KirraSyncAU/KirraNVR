@@ -1,2 +1,7 @@
 __pycache__/
 *.pyc
+config.json
+agent/dist/
+agent/build/
+*.exe
+*.msi
