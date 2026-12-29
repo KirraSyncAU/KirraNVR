@@ -1054,3 +1054,37 @@ class DesktopAgentBuildKitTests(unittest.TestCase):
         for needle in ("KirraNVRAgent-BuildKit", "Build-All.cmd",
                        "IsUninstaller", "commonstartup"):
             self.assertIn(needle, kit)
+
+class HelpAboutTests(unittest.TestCase):
+    """Kirra standard: Help -> About, no separate About tab."""
+    def test_help_about_present(self):
+        page = app.PAGE
+        for needle in ("data-tab=help", "❓ Help", "Getting started",
+                       "User guide", "Troubleshooting", "⭐ About",
+                       "openHelp('about')", "KirraNVR 0.3.0",
+                       "Rasel Mahmud", "Ashi", "Arizrah",
+                       "github.com/KirraSyncAU/KirraNVR",
+                       "github.com/KirraSyncAU\"",
+                       "KirraNVR/releases", "KirraNVR/issues",
+                       "What's new in 0.3.0", "MIT licence",
+                       "KirraSyncAU@gmail.com", "Copy system info",
+                       "copySysInfo", "navigator.userAgent"):
+            self.assertIn(needle, page)
+        # No separate About top tab / Settings About subtab
+        self.assertNotIn("data-tab=about", page)
+        self.assertNotIn("data-stab=about", page)
+        # Copy-system-info must not include secrets
+        start = page.index("async function copySysInfo")
+        fn = page[start:start + 700]
+        for secret in ("token", "password", "agentTokens", "cameras"):
+            self.assertNotIn(secret, fn.lower().replace(
+                "no tokens, passwords or camera credentials", ""))
+    def test_agent_and_tray_about(self):
+        root = Path(__file__).resolve().parent.parent
+        agent = (root / "agent" / "kirranvr_agent.py").read_text()
+        self.assertIn("About KirraNVR Desktop Agent", agent)
+        self.assertIn("github.com/KirraSyncAU/KirraNVR", agent)
+        tray = (root / "agent" / "windows-installer"
+                / "KirraNVRAgentTray.ps1").read_text()
+        self.assertIn("About KirraNVR Agent", tray)
+        self.assertIn("Rasel Mahmud", tray)

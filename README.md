@@ -51,6 +51,7 @@ LAN claiming admin on an existing install.
   (default 5 fps, no audio); Windows EXE/MSI are built by Rasel on
   his desktop for releases.
 
+- **❓ Help → ⭐ About** — Getting started / User guide / Troubleshooting / About (version, GitHub, releases, credit, licence, copy system info with no secrets); version in header/footer opens About. Kirra standard across all Kirra apps.
 - **↻ Refresh + IP-change recovery** — live tiles show make/model/serial/MAC (ONVIF); if a camera's IP changes, Refresh finds the same camera by serial/MAC/UUID, updates its address and brings it back online (asks first if identity isn't known yet, never guesses between identical cameras). Identity is learned automatically while cameras are reachable, view-only cameras are probed periodically, and other-brand NVRs (Dahua/Hikvision) get the same ↻ Refresh / find new IP recovery for the whole box and all its channels. A DHCP reservation on the router is still the tidy fix.
 - **🔍 Auto-discovery** — ONVIF WS-Discovery, mDNS and network scan find
   cameras on your LAN automatically.

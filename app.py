@@ -26,6 +26,7 @@ ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
 VERSION = "0.3.0"
+BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -2161,12 +2162,12 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .badge.off{background:#5a2030}.badge.live{background:#1e4d33}.badge.pause{background:#5a4a1e}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.0</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=nvrs>🗄️ Other NVRs</button>
 <button data-tab=playback>🎞️ Playback</button><button data-tab=alerts>🔔 Alerts</button>
-<button data-tab=settings>⚙️ Settings</button></nav>
+<button data-tab=settings>⚙️ Settings</button><button data-tab=help>❓ Help</button></nav>
 <span style=flex:1></span><span class=muted id=who></span><a href=/logout style=color:#e8b64c>Logout</a></header>
 <main>
 <section class="tabpane on" id=pane-live>
@@ -2266,7 +2267,7 @@ records — it is stored privately on this NAS and shown masked.</p>
 <section class=tabpane id=pane-settings>
 <nav class=tabs id=setTabs><button data-stab=rec class=on>Recording</button>
 <button data-stab=agent>💻 Desktop Agent</button>
-<button data-stab=alertcfg>Alerts</button><button data-stab=about>About</button></nav>
+<button data-stab=alertcfg>Alerts</button></nav>
 <div class=card id=stab-rec><h3>Recording & storage</h3>
 <div class=row><label>Record to (pool/share folder)</label><input id=storage size=30>
 <button class=ghost onclick=browseStorage()>📁 Browse</button></div>
@@ -2296,11 +2297,65 @@ before accepting a self-signed certificate.</p></div>
 <div class=row><input id=webhook placeholder="Webhook URL (optional)" size=42>
 <input id=email placeholder="Alert email (optional)" size=28>
 <button onclick=saveSettings()>Save alerts</button></div></div>
-<div class=card id=stab-about style=display:none><h3>About KirraNVR</h3>
-<p class=muted>By KirraSyncAU — led by founder Rasel Mahmud, developed by Ashi and Arizrah.
-Open source · No limitations · No subscription. Only record cameras you own or may monitor.
-Put cameras on a separate VLAN with no internet where possible.</p></div></section>
-</main><script>
+</section>
+
+<section class=tabpane id=pane-help>
+<nav class=tabs id=helpTabs><button data-htab=start class=on>Getting started</button>
+<button data-htab=guide>User guide</button><button data-htab=trouble>Troubleshooting</button>
+<button data-htab=about>⭐ About</button></nav>
+<div class=card id=htab-start><h3>Getting started</h3>
+<p class=muted>1) <b>➕ Add camera → 🔍 Discover</b> finds cameras on your network (add other
+subnets like 192.168.22.0/24 if needed). 2) Pick a suggestion, enter the camera username/password
+(Tapo: create a <b>Camera Account</b> in the Tapo app first), <b>Test</b> shows the live feed, then Add.
+3) Watch and arrange the <b>▶ Live</b> wall; recording, retention and quality are in <b>⚙️ Settings</b>.
+4) Your desktop webcam can join too: Settings → 💻 Desktop Agent → Create token, run the agent
+on that computer and confirm there.</p></div>
+<div class=card id=htab-guide style=display:none><h3>User guide</h3>
+<p class=muted><b>Live:</b> drag tiles, layouts 1×1–8×8 + 6×4/8×4/custom, ↻ refresh finds a camera
+that moved IP. <b>Edit:</b> every tile/card has Edit — name, host/IP, port, credentials, streams,
+ONVIF, room, enabled; recordings survive edits. <b>Other NVRs:</b> Dahua/Hikvision/Reolink/Uniview
+channels become normal cameras (the box must be reachable — LAN or VPN/Tailscale).
+<b>Playback:</b> timeline, full-day play, quick-summary timelapse + MP4 export.
+<b>Desktop Agent:</b> token in Settings, confirm on the desktop, Pause = instant privacy.
+Full guide: <a href="https://github.com/KirraSyncAU/KirraNVR#readme" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU/KirraNVR</a>.</p></div>
+<div class=card id=htab-trouble style=display:none><h3>Troubleshooting</h3>
+<p class=muted><b>Camera offline / moved IP:</b> press ↻ on its tile — KirraNVR re-identifies it by
+serial/MAC/UUID. <b>Tapo won't add:</b> create a Camera Account (Tapo app → Advanced) and use those
+credentials, not your Tapo login. <b>Other-brand NVR unreachable:</b> a QR/serial alone cannot stream —
+it must be reachable from KirraNAS (LAN, VPN/Tailscale recommended, or forwarded RTSP).
+<b>Desktop Agent not detected:</b> check the webcam isn't in use by another app; tray → Configure /
+Detect cameras; log at C:\ProgramData\KirraNVRAgent\kirranvr-agent-tray.log on Windows.
+<b>Still stuck:</b> Help → ⭐ About → Copy system info, then Report an issue (no passwords/tokens
+are copied).</p></div>
+<div class=card id=htab-about style=display:none>
+<div class=row><span style="font-size:44px">📹</span><div>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.0</span></h3>
+<p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
+Open source · No limitations · No subscription.</p>
+<p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
+<p><b>KirraSyncAU</b><br>
+Concept, idea and project management — <b>Rasel Mahmud</b> (founder)<br>
+Developed by <b>Ashi</b> and <b>Arizrah</b>, KirraSyncAU team.</p>
+<p class=muted>
+GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU/KirraNVR</a> ·
+Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
+<a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
+<a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
+<p><b>What's new in 0.3.0</b></p>
+<ul class=muted>
+<li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
+<li>💻 Desktop Agent — your webcam in KirraNVR (token, confirm on desktop, tray, pause privacy; Windows BuildKit EXE+MSI)</li>
+<li>❓ Help → ⭐ About (Kirra standard)</li>
+</ul>
+<p class=muted>Full history: <a href="https://github.com/KirraSyncAU/KirraNVR/blob/main/CHANGELOG.md" target=_blank rel=noopener style=color:#e8b64c>CHANGELOG</a>.
+MIT licence. Copyright contact: KirraSyncAU@gmail.com.<br>
+Only record cameras you own or may monitor. Put cameras on a separate
+VLAN with no internet where possible.</p>
+<div class=row><button onclick=copySysInfo()>📋 Copy system info</button>
+<span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
+</div></section>
+</main>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.0</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[];
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -2350,7 +2405,23 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-'+b.dataset.tab));});
 document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
- ['rec','agent','alertcfg','about'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
+ ['rec','agent','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
+/* Help -> About is the Kirra standard (no separate About tab). */
+let appVersion='0.3.0',appBuild='';
+function openHelp(which){which=which||'start';
+ document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
+ document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
+ document.querySelectorAll('#helpTabs button').forEach(x=>x.classList.toggle('on',x.dataset.htab==which));
+ ['start','guide','trouble','about'].forEach(t=>$('#htab-'+t).style.display=t==which?'block':'none');}
+document.querySelectorAll('#helpTabs button').forEach(b=>b.onclick=()=>openHelp(b.dataset.htab));
+async function copySysInfo(){
+ const info=['KirraNVR '+appVersion+(appBuild?' (build '+appBuild+')':''),
+  'OS/browser: '+navigator.userAgent,
+  'Platform: '+(navigator.platform||''),'Language: '+navigator.language,
+  'Screen: '+screen.width+'x'+screen.height,
+  'Timezone: '+Intl.DateTimeFormat().resolvedOptions().timeZone].join('\n');
+ try{await navigator.clipboard.writeText(info);toast('System info copied — paste it into your issue report.');}
+ catch(e){toast(info,'info');}}
 function wizStep(n){document.querySelectorAll('#wizSteps .step').forEach((e,i)=>{
  e.className='step'+(i<n-1?' done':i==n-1?' on':'');});}
 let gridCols=2,gridRows=0,gridPageNo=0;
@@ -2463,6 +2534,10 @@ function renderLive(){
 async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
  brands=s.brands||[];agentTokens=s.agent_tokens||[];renderAgentTokens();
  $('#who').textContent=s.user||'';renderNvrs();
+ appVersion=s.version||appVersion;appBuild=s.build||'';
+ $('#verChip').textContent='KirraNVR '+appVersion;$('#footVer').textContent=appVersion;
+ $('#aboutVer').textContent=appVersion;
+ $('#aboutBuild').textContent=appBuild?('Build '+appBuild):'';
  $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;
  $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
  gridCols=(s.layout&&s.layout.cols)||2;gridRows=(s.layout&&s.layout.rows)||0;
@@ -3019,7 +3094,7 @@ class Handler(BaseHTTPRequestHandler):
                 "nvr_brands":[{"id":p["id"],"brand":p["brand"],"note":p["note"]} for p in NVR_PROFILES],
                 "agent_tokens":[public_agent_token(r,cfg) for r in cfg.get("agent_tokens",[])],
                 "audit":(cfg.get("audit") or [])[-30:],
-                "version":VERSION,"demo":DEMO})
+                "version":VERSION,"build":BUILD,"demo":DEMO})
         if path == "/api/browse":
             q=parse_qs(urlparse(self.path).query)
             return self.send_json(browse_dirs(q.get("path",[""])[0]))

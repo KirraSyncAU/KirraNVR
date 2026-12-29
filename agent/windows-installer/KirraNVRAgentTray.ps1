@@ -1,6 +1,6 @@
 # KirraNVR Desktop Agent tray icon - native Windows, no extra deps.
 # Menu: Status / Open KirraNVR / Configure-Detect cameras /
-#       Pause-Resume camera / Logs / Update check / Restart agent /
+#       Pause-Resume camera / Logs / Update check / About / Restart agent /
 #       Uninstall / Exit tray.
 # Auto-start at logon (HKLM Run + common Startup shortcut, set by
 # installer; checked by default after install). Agent itself runs as
@@ -96,6 +96,11 @@ if (Test-Paused) { $pauseItem.Text = "Resume camera" }
   $v = try { & $exe --version } catch { "unknown" }
   Show-Msg "KirraNVR Agent update" "Installed: $v. Check GitHub KirraSyncAU/KirraNVR releases; run newer Setup to upgrade - config/token are kept."
   Start-Process "https://github.com/KirraSyncAU/KirraNVR/releases"
+} | Out-Null
+& $add "About KirraNVR Agent" {
+  $v = try { & $exe --version } catch { "KirraNVR Desktop Agent" }
+  Show-Msg "About" "$v - KirraSyncAU. Concept/project management: Rasel Mahmud (founder). Developers: Ashi + Arizrah. github.com/KirraSyncAU/KirraNVR - MIT - KirraSyncAU@gmail.com"
+  Start-Process "https://github.com/KirraSyncAU/KirraNVR"
 } | Out-Null
 & $add "Restart agent" {
   Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -Command schtasks.exe /End /TN 'KirraNVR Agent'; schtasks.exe /Run /TN 'KirraNVR Agent'"

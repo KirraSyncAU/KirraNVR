@@ -613,9 +613,21 @@ def run_gui(cfg, config_path=None):
     def stop():
         if state["runner"]:
             state["runner"].stop(); state["runner"] = None
+    def about():
+        messagebox.showinfo(
+            "About KirraNVR Desktop Agent",
+            f"KirraNVR Desktop Agent {AGENT_VERSION}\n"
+            "KirraSyncAU\n\n"
+            "Concept, idea and project management - Rasel Mahmud "
+            "(founder)\nDeveloped by Ashi and Arizrah, KirraSyncAU "
+            "team.\n\n"
+            "GitHub: github.com/KirraSyncAU/KirraNVR\n"
+            "Releases: github.com/KirraSyncAU/KirraNVR/releases\n"
+            "MIT licence - Copyright contact: KirraSyncAU@gmail.com")
     btns = tk.Frame(root); btns.pack(pady=6)
     for text, fn in (("🔍 Detect cameras", detect), ("▶ Start / confirm", start),
-                     ("⏸ Pause / Resume", pause_resume), ("⏹ Stop", stop)):
+                     ("⏸ Pause / Resume", pause_resume), ("⏹ Stop", stop),
+                     ("⭐ About", about)):
         tk.Button(btns, text=text, command=fn).pack(side="left", padx=4)
     tk.Label(root, text=f"Agent {AGENT_VERSION} · KirraSyncAU · "
                         "Concept/project management: Rasel Mahmud",
