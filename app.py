@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
@@ -2033,7 +2033,7 @@ def agent_pair(data,client_ip="",base_url="",now=None):
     now=now or time.time()
     generic={"ok":False,"error":"Pairing code invalid, expired or "
                                 "already used — create a new code in "
-                                "KirraNVR Settings → Desktop Agent."}
+                                "KirraNVR Sources → 💻 Desktop Agents."}
     if _rate_limited(PAIR_ATTEMPTS,client_ip or "?",10,600,now):
         return {"ok":False,"error":"Too many pairing attempts — wait "
                                     "a few minutes and try again."},429
@@ -2510,7 +2510,7 @@ def agent_register(rec,data,client_ip=""):
             "cameras":[c["name"] for c in rec["pending_cameras"]]})
         save_config(cfg)
         return {"ok":False,"error":"confirmation_required",
-                "message":"Camera is pending in KirraNVR Settings → Desktop Agent. Approve it there, and Confirm on this desktop before streaming.",
+                "message":"Camera is pending in KirraNVR Sources → 💻 Desktop Agents. Approve it there, and Confirm on this desktop before streaming.",
                 "pending_cameras":rec["pending_cameras"]},403
     # Pre-check every device first: a conflict creates/updates nothing.
     plan=[]
@@ -2532,7 +2532,7 @@ def agent_register(rec,data,client_ip=""):
                               f"'{old.get('label','another desktop')}' in "
                               f"KirraNVR (camera '{conflict.get('name','')}'). "
                               "Do not pair it as a new desktop — use "
-                              "Settings → Desktop Agent → Reconnect this "
+                              "Sources → 💻 Desktop Agents → Reconnect this "
                               "PC on that desktop's card, or revoke its "
                               "old token first if this is a replacement PC. "
                               "Nothing was duplicated."},409
@@ -3273,10 +3273,10 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .badge.src-sso{background:#1e3a5f;border-color:#2f5b8f}.badge.src-app{background:#1e4d33;border-color:#2f7d52}.badge.src-pam{background:#5a4a1e;border-color:#8f752f}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.2</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.3</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
-<button data-tab=nvrs>🗄️ Other NVRs</button>
+<button data-tab=sources>📡 Sources</button>
 <button data-tab=playback>🎞️ Playback</button><button data-tab=alerts>🔔 Alerts</button>
 <button data-tab=settings>⚙️ Settings</button><button data-tab=help>❓ Help</button></nav>
 <span style=flex:1></span><span class=muted id=who></span><a href=/logout style=color:#e8b64c>Logout</a></header>
@@ -3311,7 +3311,10 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <button onclick=manualAdd()>Add</button><button class=ghost onclick=testManual()>Test stream</button></div>
 <div id=manualMsg class=muted></div></details></div></section>
 
-<section class=tabpane id=pane-nvrs>
+<section class=tabpane id=pane-sources>
+<nav class=tabs id=sourceTabs><button data-srctab=nvrs class=on>🗄️ Other NVRs</button>
+<button data-srctab=agents>💻 Desktop Agents</button></nav>
+<div id=srctab-nvrs>
 <div class=card><h2 style=margin-top:0>🗄️ Other NVRs — Dahua, Hikvision &amp; more</h2>
 <p class=muted>Already have an NVR from another brand (e.g. a Dahua at your parents' house)?
 Add it here once: every channel becomes a KirraNVR camera you can <b>view live, record and
@@ -3339,87 +3342,8 @@ records — it is stored privately on this NAS and shown masked.</p>
 <div class=row><input id=nvrTemplate size=52 placeholder="rtsp://{host}:554/cam/realmonitor?channel={ch}&amp;subtype=0">
 <span class=muted>{ch} = channel number. Leave blank for the brand default.</span></div></details>
 <div class=muted id=nvrBrandNote></div><div id=nvrMsg class=muted></div></div>
-<div id=nvrList></div></section>
-
-<section class=tabpane id=pane-playback>
-<div class=card><h2 style=margin-top:0>🎞️ Playback</h2>
-<div class=row><label>Camera</label><select id=pbCam onchange=loadPlayback()><option value="">All cameras</option></select>
-<label>Date</label><input id=pbDate type=date onchange=loadPlayback()>
-<button class=ghost onclick=loadPlayback()>↻ Refresh</button>
-<span id=pbMsg class=muted></span></div>
-<div class=row style="margin:8px 0"><button onclick=pbFullDay()>▶ Play full day</button>
-<span class=muted>Continuous play across every segment (gaps skipped). Or</span>
-<label>⚡ Quick summary</label><select id=sumSpeed>
-<option value=60>60× — full day in ~24 min</option>
-<option value=300 selected>300× — full day in ~5 min</option>
-<option value=900>900× — full day in ~1½ min</option></select>
-<button onclick=makeSummary()>⚡ Make summary</button>
-<a id=sumDl href=# download style=display:none><button class=ghost>⬇ Export summary</button></a>
-<span id=sumMsg class=muted></span></div>
-<div class=sumbar id=sumBar><div id=sumBarFill></div></div>
-<div id=pbCoverage class=muted></div>
-<video id=player controls preload=metadata playsinline></video>
-<div class=row style="margin-top:8px"><button class=ghost onclick=pbStep(-1)>⏮ Previous</button>
-<button onclick=pbToggle()>▶ / ⏸</button><button class=ghost onclick=pbStep(1)>Next ⏭</button>
-<label>Speed</label><select id=pbSpeed onchange="player.playbackRate=+this.value">
-<option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option><option>16</option></select>
-<a id=pbDl href=# download><button class=ghost>⬇ Download</button></a>
-<b id=nowPlaying>Pick a recording below, click a gold bar, or ▶ Play full day.</b> <b id=pbClock style=color:#7ee787></b></div>
-<p class=muted>Gold bars = recordings on the chosen date (green line = where you are in the day). Click a bar or drag the time slider to jump. Quick summary = timelapse of the whole recorded day in a few minutes, exportable as MP4. Motion-only highlights arrive with AI detection (phase 2).</p>
-<div class=timeline id=timeline></div>
-<div class=row><span>00:00</span><input id=tlRange type=range min=0 max=24 step=0.05 value=18 style=flex:1
- oninput="tlLabel.textContent=fmtHour(this.value)" onchange=pbSeekHour(this.value)><b id=tlLabel>18:00</b></div>
-<div id=recordings class=muted>Loading…</div></div></section>
-
-<section class=tabpane id=pane-alerts>
-<div class=card><h2 style=margin-top:0>🔔 Alerts</h2><div id=alertsList class=muted>Loading…</div>
-<p class=muted>Motion/person/vehicle AI arrives phase 2 (local). Offline alerts use webhook/email in Settings.</p></div></section>
-
-<section class=tabpane id=pane-settings>
-<nav class=tabs id=setTabs><button data-stab=rec class=on>Recording</button>
-<button data-stab=users>👥 Users</button>
-<button data-stab=agent>💻 Desktop Agent</button>
-<button data-stab=alertcfg>Alerts</button></nav>
-<div class=card id=stab-rec><h3>Recording & storage</h3>
-<div class=row><label>Record to (pool/share folder)</label><input id=storage size=30>
-<button class=ghost onclick=browseStorage()>📁 Browse</button></div>
-<div id=browseBox></div>
-<div class=row><label>Default keep days (new cameras)</label><input id=retention type=range min=1 max=90 value=14
- oninput="retVal.textContent=this.value"><b id=retVal>14</b>
-<button onclick=saveSettings()>Save</button>
-<button class=ghost onclick=saveSettings(true)>Apply keep-days to all cameras</button></div>
-<p class=muted>Each camera below has its own <b>Keep days</b>, which overrides the default above — moving the slider alone does not change existing cameras. Per-camera <b>Quality</b> (Original / H.265 / Web 720p) is on each camera card; the same settings in the KirraNAS KirraNVR module sync here automatically.</p>
-<div id=camSettings></div></div>
-<div class=card id=stab-users style=display:none><h3>👥 Users &amp; roles</h3>
-<p class=muted><b>Admin</b> manages cameras, settings, tokens and users. <b>Operator</b> can watch,
-play back, PTZ, start/stop recording and make summaries. <b>Viewer</b> is read-only (live + playback).
-Usernames are case-insensitive, passwords case-sensitive. People who sign in with <b>KirraNAS SSO</b>
-appear as <b>KirraNAS-managed</b> — their KirraNAS identity, role and per-app ACL apply automatically;
-change their password/role/access in KirraNAS, not here. Own KirraNVR users below keep working when
-SSO is not used. Every row is labelled by <b>Source</b>: <span class="badge src-sso">KirraNAS SSO</span>
-managed in KirraNAS (not editable here), <span class="badge src-app">App-only</span> KirraNVR-only login
-(editable here), <span class="badge src-pam">Host-PAM</span> host Linux account (managed on the host).</p>
-<div class=row><label>Show source</label><select id=userSourceFilter onchange="renderUsers()">
-<option value="">All sources</option><option value="kirranas-sso">KirraNAS SSO</option>
-<option value="app-only">App-only</option><option value="host-pam">Host-PAM</option></select>
-<span id=userSourceCounts class=muted></span></div>
-<div id=userList class=muted>Loading…</div>
-<h4>Add KirraNVR user</h4>
-<div class=row><input id=nuName placeholder="Username" size=16>
-<input id=nuDisplay placeholder="Display name (optional)" size=20>
-<select id=nuRole><option value=viewer>Viewer (read-only)</option>
-<option value=operator>Operator</option><option value=admin>Admin</option></select>
-<input id=nuPass type=password placeholder="New password (14+ passphrase best)" size=24
- autocomplete=new-password data-pw-health data-pw-username-field=nuName>
-<input id=nuPass2 type=password placeholder="Confirm new password" size=20
- autocomplete=new-password data-pw-confirm-for=nuPass>
-<button onclick=createUser()>➕ Create user</button></div>
-<p class=muted>🛡️ Essential Eight password tips: use a long unique passphrase
-(14+ characters), never reuse or share it, store it in a password manager, and
-turn on MFA / a passkey wherever offered. Strength is checked on this device
-only — never sent anywhere for checking, logged, or stored in plain text.
-Very weak passwords are blocked; Fair is warned but allowed.</p></div>
-<div class=card id=stab-agent style=display:none><span id=desktop-agent></span><h3>💻 Desktop Agent — your computer's webcam in KirraNVR</h3>
+<div id=nvrList></div></div>
+<div class=card id=srctab-agents style=display:none><span id=desktop-agent></span><h3>💻 Desktop Agent — your computer's webcam in KirraNVR</h3>
 <p class=muted>KirraNVR's own integration: install the small <b>KirraNVR Desktop Agent</b> on a
 Windows/Mac/Linux computer and its webcam (or any connected camera) becomes a KirraNVR camera —
 live view, snapshot and recording to your NAS. Nothing streams until you <b>confirm on that
@@ -3467,6 +3391,86 @@ reinstalled:</b> on that desktop's card below press <b>🔁 Reconnect this PC</b
 the code in the agent's Collect token box (preferred — same camera and recordings, no
 duplicate), or Show existing + paste its token. <b>Generate NEW</b> only if the token is
 compromised.</p></div>
+</section>
+
+<section class=tabpane id=pane-playback>
+<div class=card><h2 style=margin-top:0>🎞️ Playback</h2>
+<div class=row><label>Camera</label><select id=pbCam onchange=loadPlayback()><option value="">All cameras</option></select>
+<label>Date</label><input id=pbDate type=date onchange=loadPlayback()>
+<button class=ghost onclick=loadPlayback()>↻ Refresh</button>
+<span id=pbMsg class=muted></span></div>
+<div class=row style="margin:8px 0"><button onclick=pbFullDay()>▶ Play full day</button>
+<span class=muted>Continuous play across every segment (gaps skipped). Or</span>
+<label>⚡ Quick summary</label><select id=sumSpeed>
+<option value=60>60× — full day in ~24 min</option>
+<option value=300 selected>300× — full day in ~5 min</option>
+<option value=900>900× — full day in ~1½ min</option></select>
+<button onclick=makeSummary()>⚡ Make summary</button>
+<a id=sumDl href=# download style=display:none><button class=ghost>⬇ Export summary</button></a>
+<span id=sumMsg class=muted></span></div>
+<div class=sumbar id=sumBar><div id=sumBarFill></div></div>
+<div id=pbCoverage class=muted></div>
+<video id=player controls preload=metadata playsinline></video>
+<div class=row style="margin-top:8px"><button class=ghost onclick=pbStep(-1)>⏮ Previous</button>
+<button onclick=pbToggle()>▶ / ⏸</button><button class=ghost onclick=pbStep(1)>Next ⏭</button>
+<label>Speed</label><select id=pbSpeed onchange="player.playbackRate=+this.value">
+<option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option><option>16</option></select>
+<a id=pbDl href=# download><button class=ghost>⬇ Download</button></a>
+<b id=nowPlaying>Pick a recording below, click a gold bar, or ▶ Play full day.</b> <b id=pbClock style=color:#7ee787></b></div>
+<p class=muted>Gold bars = recordings on the chosen date (green line = where you are in the day). Click a bar or drag the time slider to jump. Quick summary = timelapse of the whole recorded day in a few minutes, exportable as MP4. Motion-only highlights arrive with AI detection (phase 2).</p>
+<div class=timeline id=timeline></div>
+<div class=row><span>00:00</span><input id=tlRange type=range min=0 max=24 step=0.05 value=18 style=flex:1
+ oninput="tlLabel.textContent=fmtHour(this.value)" onchange=pbSeekHour(this.value)><b id=tlLabel>18:00</b></div>
+<div id=recordings class=muted>Loading…</div></div></section>
+
+<section class=tabpane id=pane-alerts>
+<div class=card><h2 style=margin-top:0>🔔 Alerts</h2><div id=alertsList class=muted>Loading…</div>
+<p class=muted>Motion/person/vehicle AI arrives phase 2 (local). Offline alerts use webhook/email in Settings.</p></div></section>
+
+<section class=tabpane id=pane-settings>
+<nav class=tabs id=setTabs><button data-stab=rec class=on>Recording</button>
+<button data-stab=users>👥 Users</button>
+<button onclick="openSources('agents')">💻 Desktop Agents ↗</button>
+<button data-stab=alertcfg>Alerts</button></nav>
+<div class=card id=stab-rec><h3>Recording & storage</h3>
+<div class=row><label>Record to (pool/share folder)</label><input id=storage size=30>
+<button class=ghost onclick=browseStorage()>📁 Browse</button></div>
+<div id=browseBox></div>
+<div class=row><label>Default keep days (new cameras)</label><input id=retention type=range min=1 max=90 value=14
+ oninput="retVal.textContent=this.value"><b id=retVal>14</b>
+<button onclick=saveSettings()>Save</button>
+<button class=ghost onclick=saveSettings(true)>Apply keep-days to all cameras</button></div>
+<p class=muted>Each camera below has its own <b>Keep days</b>, which overrides the default above — moving the slider alone does not change existing cameras. Per-camera <b>Quality</b> (Original / H.265 / Web 720p) is on each camera card; the same settings in the KirraNAS KirraNVR module sync here automatically.</p>
+<div id=camSettings></div></div>
+<div class=card id=stab-users style=display:none><h3>👥 Users &amp; roles</h3>
+<p class=muted><b>Admin</b> manages cameras, settings, tokens and users. <b>Operator</b> can watch,
+play back, PTZ, start/stop recording and make summaries. <b>Viewer</b> is read-only (live + playback).
+Usernames are case-insensitive, passwords case-sensitive. People who sign in with <b>KirraNAS SSO</b>
+appear as <b>KirraNAS-managed</b> — their KirraNAS identity, role and per-app ACL apply automatically;
+change their password/role/access in KirraNAS, not here. Own KirraNVR users below keep working when
+SSO is not used. Every row is labelled by <b>Source</b>: <span class="badge src-sso">KirraNAS SSO</span>
+managed in KirraNAS (not editable here), <span class="badge src-app">App-only</span> KirraNVR-only login
+(editable here), <span class="badge src-pam">Host-PAM</span> host Linux account (managed on the host).</p>
+<div class=row><label>Show source</label><select id=userSourceFilter onchange="renderUsers()">
+<option value="">All sources</option><option value="kirranas-sso">KirraNAS SSO</option>
+<option value="app-only">App-only</option><option value="host-pam">Host-PAM</option></select>
+<span id=userSourceCounts class=muted></span></div>
+<div id=userList class=muted>Loading…</div>
+<h4>Add KirraNVR user</h4>
+<div class=row><input id=nuName placeholder="Username" size=16>
+<input id=nuDisplay placeholder="Display name (optional)" size=20>
+<select id=nuRole><option value=viewer>Viewer (read-only)</option>
+<option value=operator>Operator</option><option value=admin>Admin</option></select>
+<input id=nuPass type=password placeholder="New password (14+ passphrase best)" size=24
+ autocomplete=new-password data-pw-health data-pw-username-field=nuName>
+<input id=nuPass2 type=password placeholder="Confirm new password" size=20
+ autocomplete=new-password data-pw-confirm-for=nuPass>
+<button onclick=createUser()>➕ Create user</button></div>
+<p class=muted>🛡️ Essential Eight password tips: use a long unique passphrase
+(14+ characters), never reuse or share it, store it in a password manager, and
+turn on MFA / a passkey wherever offered. Strength is checked on this device
+only — never sent anywhere for checking, logged, or stored in plain text.
+Very weak passwords are blocked; Fair is warned but allowed.</p></div>
 <div class=card id=stab-alertcfg style=display:none><h3>Alert delivery</h3>
 <div class=row><input id=webhook placeholder="Webhook URL (optional)" size=42>
 <input id=email placeholder="Alert email (optional)" size=28>
@@ -3482,15 +3486,15 @@ compromised.</p></div>
 subnets like 192.168.22.0/24 if needed). 2) Pick a suggestion, enter the camera username/password
 (Tapo: create a <b>Camera Account</b> in the Tapo app first), <b>Test</b> shows the live feed, then Add.
 3) Watch and arrange the <b>▶ Live</b> wall; recording, retention and quality are in <b>⚙️ Settings</b>.
-4) Your desktop webcam can join too: Settings → 💻 Desktop Agent → Pair new desktop, type the
+4) Your desktop webcam can join too: Sources → 💻 Desktop Agents → Pair new desktop, type the
 code in the agent's browser page (http://127.0.0.1:8771/ on that computer) and confirm there.</p></div>
 <div class=card id=htab-guide style=display:none><h3>User guide</h3>
 <p class=muted><b>Live:</b> drag tiles, layouts 1×1–8×8 + 6×4/8×4/custom, ↻ refresh finds a camera
 that moved IP. <b>Edit:</b> every tile/card has Edit — name, host/IP, port, credentials, streams,
-ONVIF, room, enabled; recordings survive edits. <b>Other NVRs:</b> Dahua/Hikvision/Reolink/Uniview
+ONVIF, room, enabled; recordings survive edits. <b>📡 Sources → Other NVRs:</b> Dahua/Hikvision/Reolink/Uniview
 channels become normal cameras (the box must be reachable — LAN or VPN/Tailscale).
 <b>Playback:</b> timeline, full-day play, quick-summary timelapse + MP4 export.
-<b>Desktop Agent:</b> Pair/collect token or paste existing token in the agent browser page
+<b>📡 Sources → 💻 Desktop Agents:</b> Pair/collect token or paste existing token in the agent browser page
 (http://127.0.0.1:8771/), confirm on the desktop, Pause = instant privacy.
 Full guide: <a href="https://github.com/KirraSyncAU/KirraNVR#readme" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU/KirraNVR</a>.</p></div>
 <div class=card id=htab-trouble style=display:none><h3>Troubleshooting</h3>
@@ -3501,7 +3505,7 @@ it must be reachable from KirraNAS (LAN, VPN/Tailscale recommended, or forwarded
 <b>Desktop Agent not detected:</b> check the webcam isn't in use by another app; tray → Configure (opens http://127.0.0.1:8771/); Detect cameras there; log at C:\ProgramData\KirraNVRAgent\kirranvr-agent-tray.log on Windows.
 <b>Desktop Agent connection lost:</b> nothing to do — it auto-reconnects with its saved token.
 <b>Agent uninstalled:</b> if you kept data (default), reinstall and it resumes same token/camera.
-<b>Deleted data / Windows reinstalled:</b> Settings → 💻 Desktop Agent → that desktop's
+<b>Deleted data / Windows reinstalled:</b> Sources → 💻 Desktop Agents → that desktop's
 <b>🔁 Reconnect this PC</b> code into the agent Collect token box (same camera/recordings,
 no duplicate), or Show existing + paste. Generate NEW only if the token is compromised.
 <b>Already belongs to desktop:</b> you paired that PC as new — use Reconnect this PC
@@ -3510,7 +3514,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.2</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.3</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3522,8 +3526,10 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.2</b></p>
+<p><b>What's new in 0.3.3</b></p>
 <ul class=muted>
+<li>📡 Sources menu — Other NVRs + 💻 Desktop Agents in one place; desktop cameras stay normal in Live/Playback with 💻 badge</li>
+<li>⬆️ Desktop Agent installer detects installed version and upgrades in place (config/token kept, no re-pair)</li>
 <li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
 <li>💻 Desktop Agent — your webcam in KirraNVR (pair/collect token, loopback browser config, tray, pause privacy; Windows BuildKit EXE+MSI)</li>
 <li>❓ Help → ⭐ About (Kirra standard)</li>
@@ -3536,7 +3542,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.2</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.3</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -3586,19 +3592,22 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-'+b.dataset.tab));});
 document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
- ['rec','users','agent','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
+ ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.2',appBuild='';
+let appVersion='0.3.3',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
  document.querySelectorAll('#helpTabs button').forEach(x=>x.classList.toggle('on',x.dataset.htab==which));
  ['start','guide','trouble','about'].forEach(t=>$('#htab-'+t).style.display=t==which?'block':'none');}
 document.querySelectorAll('#helpTabs button').forEach(b=>b.onclick=()=>openHelp(b.dataset.htab));
-function openAgentPanel(){document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='settings'));
- document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-settings'));
- document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x.dataset.stab=='agent'));
- ['rec','users','agent','alertcfg'].forEach(x=>$('#stab-'+x).style.display=x=='agent'?'block':'none');
+function openSources(which){which=which||'nvrs';
+ document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='sources'));
+ document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-sources'));
+ document.querySelectorAll('#sourceTabs button').forEach(x=>x.classList.toggle('on',x.dataset.srctab==which));
+ ['nvrs','agents'].forEach(x=>$('#srctab-'+x).style.display=x==which?'block':'none');}
+document.querySelectorAll('#sourceTabs button').forEach(b=>b.onclick=()=>openSources(b.dataset.srctab));
+function openAgentPanel(){openSources('agents');
  const el=document.getElementById('desktop-agent');if(el)el.scrollIntoView();}
 if(location.hash=='#desktop-agent'||location.hash=='#settings-agent')setTimeout(openAgentPanel,300);
 async function copySysInfo(){

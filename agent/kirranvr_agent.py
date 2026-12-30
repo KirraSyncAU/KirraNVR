@@ -7,7 +7,7 @@ normal camera: live view, snapshot and recording to the NAS.
 
 Privacy rules baked in:
   * Nothing streams without a KirraNVR token (created in KirraNVR
-    Settings -> Desktop Agent; KirraNAS does not mint these tokens),
+    Sources -> Desktop Agents; KirraNAS does not mint these tokens),
     explicit user confirmation, and the camera enabled in KirraNVR.
   * Pause/Stop stops capture immediately and tells KirraNVR to drop
     the last frame. A clear CAMERA LIVE indicator shows while streaming.
@@ -28,7 +28,7 @@ import argparse, json, os, platform, re, shutil, socket, ssl, subprocess
 import sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
-AGENT_VERSION = "0.3.2"
+AGENT_VERSION = "0.3.3"
 CONFIG_NAME = "kirranvr-agent.json"
 PAUSE_NAME = "kirranvr-agent-paused.json"
 STATUS_NAME = "kirranvr-agent-status.json"
@@ -794,7 +794,7 @@ class AgentWebUI:
         if status != 200 or not r.get("ok") or not r.get("token"):
             return False, (r.get("error") or
                            "Pairing failed — create a new code in "
-                           "KirraNVR Settings → Desktop Agent.")
+                           "KirraNVR Sources → 💻 Desktop Agents.")
         self.cfg["token"] = r["token"]   # saved, never displayed
         save_agent_config(self.cfg, self.config_path)
         if r.get("kind") == "reconnect":
@@ -941,7 +941,7 @@ Nothing streams until you confirm below; Pause/Stop = privacy, instantly.</p>
 <form method=post>
 <input type=hidden name=csrf value="{e(csrf)}">
 <div class=card><h2>1 · KirraNVR address</h2>
-<label>KirraNVR address (from Settings → Desktop Agent → Agent URL)</label>
+<label>KirraNVR address (from Sources → 💻 Desktop Agents → Agent URL)</label>
 <input type=url name=server id=server value="{server}" placeholder="https://your-nas:8448">
 <label><input type=checkbox name=insecure value=1{checked(cfg.get("insecure"))}>
  Accept self-signed certificate (own network / Tailscale only — warning)</label></div>
@@ -962,7 +962,7 @@ Uninstalled with data kept (default)? Reinstall and it resumes by itself.</p>
 <div class=card><h2>…or Paste this desktop's token</h2>
 <p class=muted>{"✅ Token saved •••• (paste a new one only to replace it)." if token_saved else "No token saved yet."}
 <a href="#" id=tokenPageLink target=_blank rel=noopener>Open KirraNVR token page</a>
-(Settings → Desktop Agent: Show existing / Copy).</p>
+(Sources → 💻 Desktop Agents: Show existing / Copy).</p>
 <label>Agent token</label>
 <input type=password name=token id=token autocomplete=off placeholder="{"token saved ••••" if token_saved else "Paste token"}">
 <button type=button class=ghost onclick="token.type=token.type=='password'?'text':'password'">👁 Show/hide</button>
@@ -1271,7 +1271,7 @@ def run_gui(cfg, config_path=None):
         if not cfg["server"] or not cfg["token"]:
             messagebox.showwarning(
                 "KirraNVR", "Enter the KirraNVR address and the token "
-                            "created in KirraNVR Settings → Desktop Agent.")
+                            "created in KirraNVR Sources → 💻 Desktop Agents.")
             return
         if not messagebox.askyesno(
                 "Confirm camera",
@@ -1338,7 +1338,7 @@ def main(argv=None):
     ap.add_argument("--gui", action="store_true", help="open the desktop GUI")
     ap.add_argument("--run", action="store_true", help="stream the chosen camera (CLI)")
     ap.add_argument("--server", default="", help="KirraNVR address, e.g. https://nas:8448")
-    ap.add_argument("--token", default="", help="token created in KirraNVR Settings → Desktop Agent")
+    ap.add_argument("--token", default="", help="token created in KirraNVR Sources → 💻 Desktop Agents")
     ap.add_argument("--device", default="", help="device_id from --list (default: first camera)")
     ap.add_argument("--name", default="", help="camera name in KirraNVR")
     ap.add_argument("--location", default="", help="location/room")

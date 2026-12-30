@@ -1,12 +1,12 @@
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(0,3,2,0), prodvers=(0,3,2,0)),
+  ffi=FixedFileInfo(filevers=(0,3,3,0), prodvers=(0,3,3,0)),
   kids=[StringFileInfo([StringTable('040904B0', [
     StringStruct('CompanyName', 'KirraSync AU'),
     StringStruct('FileDescription', 'KirraNVR Desktop Agent - your webcam in KirraNVR'),
-    StringStruct('FileVersion', '0.3.2'),
+    StringStruct('FileVersion', '0.3.3'),
     StringStruct('InternalName', 'KirraNVRAgent'),
     StringStruct('LegalCopyright', 'Concept, idea and project management - Rasel Mahmud'),
     StringStruct('OriginalFilename', 'KirraNVRAgent.exe'),
     StringStruct('ProductName', 'KirraNVR Desktop Agent'),
-    StringStruct('ProductVersion', '0.3.2')])]),
+    StringStruct('ProductVersion', '0.3.3')])]),
   VarFileInfo([VarStruct('Translation', [1033, 1200])])])

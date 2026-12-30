@@ -1,10 +1,10 @@
 ; KirraNVR Desktop Agent - Inno Setup script (EXE installer)
 ; Build: ISCC.exe KirraNVRAgent.iss   (after PyInstaller, dist\*.exe)
-; Silent: KirraNVRAgent-Setup-0.3.2.exe /VERYSILENT /SERVER=https://nas:8448 /TOKEN=<token>
+; Silent: KirraNVRAgent-Setup-0.3.3.exe /VERYSILENT /SERVER=https://nas:8448 /TOKEN=<token>
 ; Outbound only to KirraNVR (LAN/Tailscale) - no inbound firewall rule,
 ; no port forwarding. Camera streams only after desktop confirmation.
 #define MyAppName "KirraNVR Agent"
-#define MyAppVersion "0.3.2"
+#define MyAppVersion "0.3.3"
 #define MyAppPublisher "KirraSync AU"
 
 [Setup]
@@ -64,6 +64,9 @@ Filename: "{app}\KirraNVRAgent.exe"; Parameters: "--install-task --config ""{com
 ; Fresh install, no params: open Configure after install (ticked by default)
 Filename: "{app}\KirraNVRAgent.exe"; Parameters: "--configure --config ""{commonappdata}\KirraNVRAgent\kirranvr-agent.json"""; Description: "Configure KirraNVR Agent (browser page 127.0.0.1:8771, pair/collect token + confirm camera)"; Flags: postinstall nowait skipifsilent; Check: NoServerToken
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\KirraNVRAgentTray.ps1"""; Description: "Start KirraNVR Agent tray icon"; Flags: postinstall nowait skipifsilent runasoriginaluser
+; Silent upgrade: restart tray + agent task (config/token preserved)
+Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\KirraNVRAgentTray.ps1"""; Flags: nowait runhidden; Check: IsSilentUpgrade
+Filename: "schtasks.exe"; Parameters: "/Run /TN ""KirraNVR Agent"""; Flags: nowait runhidden; Check: IsSilentUpgrade
 
 [UninstallRun]
 Filename: "schtasks.exe"; Parameters: "/End /TN ""KirraNVR Agent"""; Flags: runhidden; RunOnceId: "StopTask"
@@ -90,11 +93,13 @@ begin
       Result := Copy(P, Length(Name) + 3, MaxInt);
   end;
 end;
+procedure InitializeWizardUpgrade; forward;
 procedure InitializeWizard;
 begin
+  InitializeWizardUpgrade;
   ServerPage := CreateInputQueryPage(wpSelectDir, 'KirraNVR connection',
     'Where is your KirraNVR?',
-    'KirraNVR address and agent token from KirraNVR -> Settings -> Desktop Agent -> Create token (shown once). Leave blank to configure later. The camera only streams after you confirm it on this desktop.');
+    'KirraNVR address and agent token from KirraNVR -> Sources -> Desktop Agents -> Create token (shown once). Leave blank to configure later. The camera only streams after you confirm it on this desktop.');
   ServerPage.Add('KirraNVR address (e.g. https://nas:8448):', False);
   ServerPage.Add('Agent token:', True);
   ServerPage.Values[0] := ParamValue('SERVER');
@@ -108,6 +113,7 @@ begin
   Result := FileExists(ExpandConstant('{commonappdata}\KirraNVRAgent\kirranvr-agent.json'));
 end;
 { Upgrade with existing config/token: do not re-open setup, keep settings. }
+function IsSilentUpgrade: Boolean; begin Result := WizardSilent and ConfigExists; end;
 function NoServerToken: Boolean; begin Result := (not HasServerToken) and (not ConfigExists); end;
 var DeleteDataAsked: Boolean; DeleteDataAnswer: Boolean;
 function DeleteData: Boolean;
@@ -136,4 +142,81 @@ begin
   Exec('powershell.exe', '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name=''powershell.exe''\" | Where-Object { $_.CommandLine -like ''*KirraNVRAgentTray.ps1*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/IM KirraNVRAgent.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Result := '';
+end;
+
+{ --- Upgrade detection (stable AppId above; never change it) --- }
+var InstalledVersion: String; InstalledUninstaller: String;
+    UpgradePage: TInputOptionWizardPage;
+function VersionPart(V: String; Idx: Integer): Integer;
+var I, Start, Count: Integer; S: String;
+begin
+  Start := 1; Count := 0; S := '';
+  for I := 1 to Length(V) + 1 do begin
+    if (I > Length(V)) or (V[I] = '.') then begin
+      if Count = Idx then S := Copy(V, Start, I - Start);
+      Inc(Count); Start := I + 1;
+    end;
+  end;
+  Result := StrToIntDef(S, 0);
+end;
+function CompareVersion(A, B: String): Integer;
+var I, X, Y: Integer;
+begin
+  Result := 0;
+  for I := 0 to 3 do begin
+    X := VersionPart(A, I); Y := VersionPart(B, I);
+    if X <> Y then begin if X > Y then Result := 1 else Result := -1; Exit; end;
+  end;
+end;
+function DetectInstalled: Boolean;
+var Key: String;
+begin
+  { Inno uninstall key is {AppId}_is1 under HKLM (per-machine) or HKCU. }
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
+    '{8B1D266F-983F-5503-AF02-E1E77F9E3B81}_is1';
+  Result := RegQueryStringValue(HKLM, Key, 'DisplayVersion', InstalledVersion);
+  if Result then RegQueryStringValue(HKLM, Key, 'UninstallString', InstalledUninstaller)
+  else begin
+    Result := RegQueryStringValue(HKCU, Key, 'DisplayVersion', InstalledVersion);
+    if Result then RegQueryStringValue(HKCU, Key, 'UninstallString', InstalledUninstaller);
+  end;
+end;
+function InitializeSetup: Boolean;
+begin
+  Result := True;
+  if DetectInstalled and (CompareVersion(InstalledVersion, '{#MyAppVersion}') > 0) then begin
+    if not WizardSilent then
+      MsgBox('A newer KirraNVR Agent (' + InstalledVersion + ') is already installed.' + #13#10 +
+        'Downgrade to {#MyAppVersion} is blocked. Your settings and token are untouched.',
+        mbError, MB_OK);
+    Result := False;
+  end;
+end;
+procedure InitializeWizardUpgrade;
+begin
+  if InstalledVersion = '' then Exit;
+  UpgradePage := CreateInputOptionPage(wpWelcome,
+    'KirraNVR Agent already installed',
+    'Found version ' + InstalledVersion + ' - this installer is {#MyAppVersion}.',
+    'Upgrade keeps your settings, token and camera in ' +
+    'C:\ProgramData\KirraNVRAgent (no re-pair needed). ' +
+    'Silent upgrade: run with /VERYSILENT (defaults to Upgrade).', True, False);
+  if CompareVersion(InstalledVersion, '{#MyAppVersion}') = 0 then
+    UpgradePage.Add('Repair / reinstall ' + InstalledVersion + ' (keep settings and token)')
+  else
+    UpgradePage.Add('Upgrade ' + InstalledVersion + ' to {#MyAppVersion} (keep settings and token)');
+  UpgradePage.Add('Uninstall KirraNVR Agent instead (asks keep/delete data)');
+  UpgradePage.SelectedValueIndex := 0;
+end;
+function NextButtonClick(CurPageID: Integer): Boolean;
+var ResultCode: Integer; Exe: String;
+begin
+  Result := True;
+  if (UpgradePage <> nil) and (CurPageID = UpgradePage.ID) and
+     (UpgradePage.SelectedValueIndex = 1) then begin
+    Exe := RemoveQuotes(InstalledUninstaller);
+    if Exe <> '' then Exec(Exe, '', '', SW_SHOW, ewWaitUntilTerminated, ResultCode);
+    Result := False;
+    WizardForm.Close;
+  end;
 end;

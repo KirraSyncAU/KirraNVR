@@ -623,7 +623,7 @@ class OtherNvrTests(unittest.TestCase):
         self.assertIn("QR/serial alone cannot stream", r2["error"])
         self.assertIn("VPN/Tailscale", r2["error"])
     def test_nvr_ui_present(self):
-        for token in ("🗄️ Other NVRs", "pane-nvrs", "nvrBrand", "testNvr(this)",
+        for token in ("📡 Sources", "pane-sources", "🗄️ Other NVRs", "srctab-nvrs", "nvrBrand", "testNvr(this)",
                       "addNvr(this)", "/api/nvrs", "About the QR code",
                       "renderNvrs()", "channel_cameras"):
             self.assertIn(token, app.PAGE)
@@ -883,7 +883,7 @@ class DesktopAgentServerTests(unittest.TestCase):
                       "Show existing","agentTokenList","KirraNAS does not mint"):
             self.assertIn(token,app.PAGE)
     def test_version_031(self):
-        self.assertEqual(app.VERSION,"0.3.2")
+        self.assertEqual(app.VERSION,"0.3.3")
 
 class DesktopAgentClientTests(unittest.TestCase):
     @classmethod
@@ -973,7 +973,7 @@ class DesktopAgentBuildKitTests(unittest.TestCase):
                 "paused", cfg_path)
             self.assertEqual(data["state"], "paused")
             self.assertEqual(data["server_host"], "nas:8448")
-            self.assertEqual(data["version"], "0.3.2")
+            self.assertEqual(data["version"], "0.3.3")
             status_text = self.agent.status_file_path(cfg_path).read_text()
             self.assertNotIn("SECRET-TOKEN", status_text)
             self.agent.set_paused_file(False, cfg_path)
@@ -995,7 +995,7 @@ class DesktopAgentBuildKitTests(unittest.TestCase):
         dev = self.agent.device_from_id("v4l2:/dev/video2")
         self.assertEqual(dev["path"], "/dev/video2")
         self.assertIsNone(self.agent.device_from_id("nope"))
-        self.assertEqual(self.agent.AGENT_VERSION, "0.3.2")
+        self.assertEqual(self.agent.AGENT_VERSION, "0.3.3")
 
     def test_cli_version_pause_status(self):
         import io, tempfile
@@ -1004,7 +1004,7 @@ class DesktopAgentBuildKitTests(unittest.TestCase):
         with redirect_stdout(out):
             rc = self.agent.main(["--version"])
         self.assertEqual(rc, 0)
-        self.assertIn("0.3.2", out.getvalue())
+        self.assertIn("0.3.3", out.getvalue())
         with tempfile.TemporaryDirectory() as td:
             cfg = str(Path(td) / "kirranvr-agent.json")
             with redirect_stdout(io.StringIO()):
@@ -1061,12 +1061,12 @@ class HelpAboutTests(unittest.TestCase):
         page = app.PAGE
         for needle in ("data-tab=help", "❓ Help", "Getting started",
                        "User guide", "Troubleshooting", "⭐ About",
-                       "openHelp('about')", "KirraNVR 0.3.2",
+                       "openHelp('about')", "KirraNVR 0.3.3",
                        "Rasel Mahmud", "Ashi", "Arizrah",
                        "github.com/KirraSyncAU/KirraNVR",
                        "github.com/KirraSyncAU\"",
                        "KirraNVR/releases", "KirraNVR/issues",
-                       "What's new in 0.3.2", "MIT licence",
+                       "What's new in 0.3.3", "MIT licence",
                        "KirraSyncAU@gmail.com", "Copy system info",
                        "copySysInfo", "navigator.userAgent"):
             self.assertIn(needle, page)

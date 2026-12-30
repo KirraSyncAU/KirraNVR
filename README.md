@@ -50,7 +50,7 @@ LAN claiming admin on an existing install.
   now). Recordings, history and identity survive edits and renames.
 - **💻 Desktop Agent (unique Kirra integration)** — add your computer's
   webcam (or any connected camera) to KirraNVR: **Pair new desktop**
-  in **Settings → Desktop Agent** for a one-time code, then collect the
+  in **Sources → 💻 Desktop Agents** for a one-time code, then collect the
   token in the agent's loopback browser page (**http://127.0.0.1:8771/**,
   tray → Configure — like the Backup app), or paste that desktop's own existing token
   (token panel: Agent URL, Show existing with admin password, Copy/Hide,
@@ -90,9 +90,9 @@ LAN claiming admin on an existing install.
 - **➕ One-click add** — pick a suggestion, enter camera username/password,
   Test stream, done. No YAML, no RTSP path hunting.
 - **📺 Live view wall** — drag tiles to arrange, 1×1–8×8 plus 6×4, 8×4 and custom columns×rows layouts with paging (saved), snapshots + live MJPEG, PTZ controls ready (ONVIF PTZ phase 2).
-- **🗄️ Other NVRs** — already own a Dahua/Amcrest, Hikvision, Reolink,
-  Uniview or generic RTSP NVR (e.g. at your parents' house)? Add it in its
-  own tab: brand, reachable host/IP/DDNS, RTSP port, username/password and
+- **📡 Sources → 🗄️ Other NVRs** — already own a Dahua/Amcrest, Hikvision, Reolink,
+  Uniview or generic RTSP NVR (e.g. at your parents' house)? Add it under
+  Sources: brand, reachable host/IP/DDNS, RTSP port, username/password and
   channel count, with Test connection + live preview. Every channel becomes
   a KirraNVR camera — live view, recording, retention and playback included,
   record-all/view-only per device. Note: a device QR/serial identifies the
@@ -100,7 +100,7 @@ LAN claiming admin on an existing install.
   reachable from KirraNAS (same LAN, VPN/Tailscale — recommended — or a
   forwarded RTSP port) with RTSP enabled. No vendor cloud is used; an
   optional serial note is stored privately and shown masked.
-- **🧭 Wizard UX** — Live / Add camera / Other NVRs / Playback / Alerts / Settings tabs; 4-step add wizard with brand search and camera preview thumbnails.
+- **🧭 Wizard UX** — Live / Add camera / 📡 Sources (Other NVRs + 💻 Desktop Agents) / Playback / Alerts / Settings tabs; 4-step add wizard with brand search and camera preview thumbnails.
 - **🎞️ Playback timeline + 🔔 Alerts panel** — recording bars by hour, time slider, motion/person/offline alert list.
 - **▶ Full-day playback + ⚡ Quick summary** — play the whole day continuously across segments (gaps skipped, moving playhead + day clock), or make a timelapse summary of the recorded day in ~24 min (60×), ~5 min (300×) or ~1½ min (900×) and export it as MP4.
 - **🔴 Recording** — to your pool/share, always or on a tap-the-hours
@@ -163,7 +163,7 @@ KirraNAS SSO, create your own KirraNVR admin, or use your Linux account.
 
 ![Desktop Agent token panel](docs/screenshots/08-desktop-agent.svg)
 
-**Desktop Agent token:** Settings → Desktop Agent — unique token per
+**Desktop Agent token:** Sources → 💻 Desktop Agents — unique token per
 desktop, always-visible panel (Agent URL, hostname/IP/port/status),
 Show existing with admin re-entry, Copy/Hide, auto-hide 60s, Generate
 NEW replaces only that desktop; or Pair new desktop with a one-time

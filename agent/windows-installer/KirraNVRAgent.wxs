@@ -1,16 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- KirraNVR Desktop Agent - WiX v5 MSI definition
-     Build:  wix build KirraNVRAgent.wxs -ext WixToolset.UI.wixext -o Output\KirraNVRAgent-0.3.2.msi
-     Silent: msiexec /i KirraNVRAgent-0.3.2.msi /qn SERVER=https://nas:8448 TOKEN=token-here
-     Uninstall: msiexec /x KirraNVRAgent-0.3.2.msi /qn (keeps config; add KIRRA_DELETE_DATA=1 to delete)
+     Build:  wix build KirraNVRAgent.wxs -ext WixToolset.UI.wixext -o Output\KirraNVRAgent-0.3.3.msi
+     Silent: msiexec /i KirraNVRAgent-0.3.3.msi /qn SERVER=https://nas:8448 TOKEN=token-here
+     Uninstall: msiexec /x KirraNVRAgent-0.3.3.msi /qn (keeps config; add KIRRA_DELETE_DATA=1 to delete)
      Outbound only to KirraNVR (LAN/Tailscale): no inbound firewall rule,
      no port forwarding. Camera streams only after desktop confirmation.
      Group Policy / Intune / SCCM friendly. Unsigned unless signed. -->
 <?ifndef BundleFfmpeg?><?define BundleFfmpeg=0?><?endif?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="KirraNVR Agent" Manufacturer="KirraSync AU" Version="0.3.2"
+  <Package Name="KirraNVR Agent" Manufacturer="KirraSync AU" Version="0.3.3"
            UpgradeCode="8b1d266f-983f-5503-af02-e1e77f9e3b81" Scope="perMachine">
-    <MajorUpgrade DowngradeErrorMessage="A newer KirraNVR Agent is already installed." />
+    <!-- Stable UpgradeCode above: detects installed agent, major-upgrades
+         in place (no duplicate Programs entry), same-version run shows
+         maintenance Repair/Remove, downgrade blocked. ProgramData
+         config/token/camera/pause/logs are not components, so they are
+         preserved on upgrade; uninstall keeps them unless
+         KIRRA_DELETE_DATA=1. Silent upgrade: msiexec /i <msi> /qn -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer KirraNVR Agent is already installed. Downgrade is blocked; your settings and token are untouched." />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="KirraNVR.ico" SourceFile="kirranvr.ico" />
     <Property Id="ARPPRODUCTICON" Value="KirraNVR.ico" />
@@ -84,6 +91,15 @@
     <CustomAction Id="DeleteDataFiles" Directory="INSTALLFOLDER" Execute="deferred"
                   Impersonate="no" Return="ignore"
                   ExeCommand="cmd.exe /c del /q &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent.json&quot; &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent-paused.json&quot; &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent-status.json&quot; &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent-tray.log&quot;" />
+    <CustomAction Id="StopAgentTask" Directory="INSTALLFOLDER" Execute="immediate"
+                  Impersonate="yes" Return="ignore"
+                  ExeCommand="schtasks.exe /End /TN &quot;KirraNVR Agent&quot;" />
+    <CustomAction Id="KillOldAgent" Directory="INSTALLFOLDER" Execute="immediate"
+                  Impersonate="yes" Return="ignore"
+                  ExeCommand="taskkill.exe /IM KirraNVRAgent.exe /F" />
+    <CustomAction Id="StartAgentTask" Directory="INSTALLFOLDER" Execute="immediate"
+                  Impersonate="yes" Return="ignore"
+                  ExeCommand="schtasks.exe /Run /TN &quot;KirraNVR Agent&quot;" />
     <CustomAction Id="LaunchTray" Directory="INSTALLFOLDER" Execute="immediate"
                   Impersonate="yes" Return="ignore"
                   ExeCommand="powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]KirraNVRAgentTray.ps1&quot;" />
@@ -91,8 +107,11 @@
                   Impersonate="yes" Return="ignore"
                   ExeCommand="powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command &quot;Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*KirraNVRAgentTray.ps1*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }&quot;" />
     <InstallExecuteSequence>
+      <Custom Action="StopAgentTask" Before="InstallInitialize" Condition="NOT REMOVE" />
+      <Custom Action="KillOldAgent" Before="InstallInitialize" Condition="NOT REMOVE" />
       <Custom Action="KillOldTray" Before="InstallInitialize" />
-      <Custom Action="LaunchTray" After="InstallFinalize" Condition="NOT REMOVE AND UILevel &gt; 2" />
+      <Custom Action="LaunchTray" After="InstallFinalize" Condition="NOT REMOVE" />
+      <Custom Action="StartAgentTask" After="InstallFinalize" Condition="NOT REMOVE" />
       <Custom Action="CreateDataDir" Before="ConfigureAgent"
               Condition="NOT REMOVE" />
       <Custom Action="ConfigureAgent" After="InstallFiles"

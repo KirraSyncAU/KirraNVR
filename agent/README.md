@@ -55,14 +55,14 @@ real certificate or Tailscale.
 ## Windows (EXE / MSI) — BuildKit, same as KirraBackup/KirraWatch
 
 Rasel builds/uploads releases — no binaries auto-published. Unzip
-**`KirraNVRAgent-BuildKit-0.3.2.zip`** anywhere and double-click
+**`KirraNVRAgent-BuildKit-0.3.3.zip`** anywhere and double-click
 **`Build-All.cmd`**. Missing dependencies install automatically via
 **winget** (Python 3.12, Inno Setup 6, .NET SDK 8, WiX 5.0.2 pinned —
 never WiX 7 fee EULA — and FFmpeg). Outputs, verified with size +
 SHA256 printed:
 
-- `agent\windows-installer\Output\KirraNVRAgent-Setup-0.3.2.exe`
-- `agent\windows-installer\Output\KirraNVRAgent-0.3.2.msi`
+- `agent\windows-installer\Output\KirraNVRAgent-Setup-0.3.3.exe`
+- `agent\windows-installer\Output\KirraNVRAgent-0.3.3.msi`
 
 Install as admin (Program Files; config/token/logs in
 `C:\ProgramData\KirraNVRAgent`, upgrade keeps them, uninstall asks
@@ -134,3 +134,5 @@ tray on Linux/macOS.
 - Real webcam + Windows EXE/MSI proof is per-machine: if detection
   finds nothing, check the camera isn't in use by another app and
   ffmpeg is installed, then run `--list`.
+
+**Upgrade:** installer detects the installed agent version and upgrades in place (EXE: Upgrade/Repair/Uninstall choice; MSI: major upgrade), keeping `C:\ProgramData\KirraNVRAgent` config/token/camera — no re-pair. Downgrade blocked. Silent: EXE `/VERYSILENT`, MSI `msiexec /i <msi> /qn`. Uninstall keeps data by default.

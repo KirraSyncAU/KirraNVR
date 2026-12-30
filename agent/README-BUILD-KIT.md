@@ -1,4 +1,4 @@
-# KirraNVRAgent BuildKit 0.3.2 — standalone Windows build
+# KirraNVRAgent BuildKit 0.3.3 — standalone Windows build
 
 Concept, idea and project management — **Rasel Mahmud** (founder).
 Developed by Ashi and Arizrah, KirraSyncAU team. MIT.
@@ -12,7 +12,7 @@ folders out of the kit before building.
 
 ## Build everything (one double-click)
 
-1. Unzip the whole kit, e.g. to `C:\KirraNVRAgent-BuildKit-0.3.2\`.
+1. Unzip the whole kit, e.g. to `C:\KirraNVRAgent-BuildKit-0.3.3\`.
 2. Double-click **`Build-All.cmd`** (normal window, not admin).
    Security warning → **Run** (unsigned script from your own kit).
 3. Missing dependencies install automatically via **winget**:
@@ -20,15 +20,15 @@ folders out of the kit before building.
    (WiX 7 is not used — fee EULA), FFmpeg. First run can take a few
    minutes.
 4. Outputs (verified by the scripts, size + SHA256 printed):
-   - `agent\windows-installer\Output\KirraNVRAgent-Setup-0.3.2.exe`
-   - `agent\windows-installer\Output\KirraNVRAgent-0.3.2.msi`
+   - `agent\windows-installer\Output\KirraNVRAgent-Setup-0.3.3.exe`
+   - `agent\windows-installer\Output\KirraNVRAgent-0.3.3.msi`
 
 Build directly instead: `agent\windows-installer\Build-KirraNVRAgent.cmd`.
 
 ## Test install
 
 1. Run Setup (or MSI) as admin on the test PC. Fresh install asks for
-   KirraNVR address + token (KirraNVR → Settings → Desktop Agent →
+   KirraNVR address + token (KirraNVR → Sources → 💻 Desktop Agents →
    Pair new desktop (collect token) or Create token / Show existing) — or leave blank and configure after.
    Upgrade keeps config/token/confirmed camera.
 2. Keep both post-install ticks (checked by default): **Configure**
@@ -63,3 +63,5 @@ Build directly instead: `agent\windows-installer\Build-KirraNVRAgent.cmd`.
   `C:\ProgramData\KirraNVRAgent`, never Program Files.
 
 No token or password is in this kit — never add one.
+
+**Upgrade:** installer detects the installed agent version and upgrades in place (EXE: Upgrade/Repair/Uninstall choice; MSI: major upgrade), keeping `C:\ProgramData\KirraNVRAgent` config/token/camera — no re-pair. Downgrade blocked. Silent: EXE `/VERYSILENT`, MSI `msiexec /i <msi> /qn`. Uninstall keeps data by default.

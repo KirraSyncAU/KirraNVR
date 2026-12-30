@@ -1,4 +1,4 @@
-# Build KirraNVR Desktop Agent EXE + MSI on your Windows desktop (0.3.2)
+# Build KirraNVR Desktop Agent EXE + MSI on your Windows desktop (0.3.3)
 
 One command, same build-kit structure as KirraBackup / KirraWatch.
 No token or password in any build script — never add one.
@@ -39,8 +39,8 @@ The wrapper runs `build-windows.ps1` with `-ExecutionPolicy Bypass`
    OpenCV capture.
 3. Builds the installers and **verifies both exist**, printing full
    path, size in bytes and SHA256 for each:
-   - `Output\KirraNVRAgent-Setup-0.3.2.exe` (Inno Setup)
-   - `Output\KirraNVRAgent-0.3.2.msi` (WiX 5)
+   - `Output\KirraNVRAgent-Setup-0.3.3.exe` (Inno Setup)
+   - `Output\KirraNVRAgent-0.3.3.msi` (WiX 5)
 4. Prints install / upgrade / uninstall test steps. If either installer
    is missing it fails loudly and says which dependency to fix.
 
@@ -50,13 +50,20 @@ a UAC prompt to install itself.
 
 ## Install / upgrade / uninstall test
 
-1. **Install/upgrade:** run `KirraNVRAgent-Setup-0.3.2.exe` (or the MSI)
+1. **Install/upgrade:** run `KirraNVRAgent-Setup-0.3.3.exe` (or the MSI)
    as admin. It installs to `C:\Program Files\KirraNVRAgent`; config,
    token, pause/status and logs live in `C:\ProgramData\KirraNVRAgent`
-   (writable, never Program Files). Upgrading **keeps your existing
-   server + token + confirmed camera** — no need to paste again.
+   (writable, never Program Files). The installer **detects the installed version** first: EXE shows
+   *found version → Upgrade / Repair / Uninstall*, MSI major-upgrades in
+   place (same-version run = Repair/Remove), downgrade is blocked with a
+   plain message, and there is never a duplicate Programs entry. Agent,
+   tray and scheduled task are stopped cleanly, files replaced, tray/agent
+   restarted. Upgrading **keeps your existing server + token + confirmed
+   camera + pause/logs** in ProgramData — no re-pair, no paste again.
+   Silent upgrade: `KirraNVRAgent-Setup-0.3.3.exe /VERYSILENT` or
+   `msiexec /i KirraNVRAgent-0.3.3.msi /qn`.
    Fresh install asks for KirraNVR address + token (KirraNVR →
-   Settings → Desktop Agent → Pair new desktop (collect token) or Create token / Show existing), or leave
+   Sources → 💻 Desktop Agents → Pair new desktop (collect token) or Create token / Show existing), or leave
    blank and configure after install.
 2. **Post-install ticks (checked by default):** Configure now +
    "Start KirraNVR Agent tray icon". In Configure (browser page), collect/paste token, Detect cameras,
@@ -77,9 +84,9 @@ a UAC prompt to install itself.
    It asks whether to delete settings/token: **Yes** = complete
    removal, **No** (default) = keep for clean reinstall/upgrade.
    MSI silent complete removal:
-   `msiexec /x KirraNVRAgent-0.3.2.msi /qn KIRRA_DELETE_DATA=1`
+   `msiexec /x KirraNVRAgent-0.3.3.msi /qn KIRRA_DELETE_DATA=1`
    Silent install:
-   `msiexec /i KirraNVRAgent-0.3.2.msi /qn SERVER=https://nas:8448 TOKEN=<paste-token>`
+   `msiexec /i KirraNVRAgent-0.3.3.msi /qn SERVER=https://nas:8448 TOKEN=<paste-token>`
 
 ## If the build fails
 

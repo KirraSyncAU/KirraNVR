@@ -18,7 +18,7 @@ class DiscoveryTests(unittest.TestCase):
         app.save_config(cfg); self.rec=rec
     def test_unconfirmed_register_becomes_pending_then_approve(self):
         data={"agent_id":"abc12345xyz","hostname":"STUDY-PC","os":"Windows 11",
-              "agent_version":"0.3.2","confirmed":False,
+              "agent_version":"0.3.3","confirmed":False,
               "cameras":[{"device_id":"dshow:Cam","name":"Integrated Camera"}]}
         result,code=app.agent_register(self.rec,data,"192.168.11.50")
         self.assertEqual(code,403); self.assertEqual(result["error"],"confirmation_required")
