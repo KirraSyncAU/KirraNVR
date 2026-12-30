@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- KirraNVR Desktop Agent - WiX v5 MSI definition
-     Build:  wix build KirraNVRAgent.wxs -ext WixToolset.UI.wixext -o Output\KirraNVRAgent-0.3.6.msi
-     Silent: msiexec /i KirraNVRAgent-0.3.6.msi /qn SERVER=https://nas:8448 TOKEN=token-here
-     Uninstall: msiexec /x KirraNVRAgent-0.3.6.msi /qn (keeps config; add KIRRA_DELETE_DATA=1 to delete)
+     Build:  wix build KirraNVRAgent.wxs -ext WixToolset.UI.wixext -o Output\KirraNVRAgent-0.3.7.msi
+     Silent: msiexec /i KirraNVRAgent-0.3.7.msi /qn SERVER=https://nas:8448 TOKEN=token-here
+     Uninstall: msiexec /x KirraNVRAgent-0.3.7.msi /qn (keeps config; add KIRRA_DELETE_DATA=1 to delete)
      Outbound only to KirraNVR (LAN/Tailscale): no inbound firewall rule,
      no port forwarding. Camera streams only after desktop confirmation.
      Group Policy / Intune / SCCM friendly. Unsigned unless signed. -->
 <?ifndef BundleFfmpeg?><?define BundleFfmpeg=0?><?endif?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="KirraNVR Agent" Manufacturer="KirraSync AU" Version="0.3.6"
+  <Package Name="KirraNVR Agent" Manufacturer="KirraSync AU" Version="0.3.7"
            UpgradeCode="8b1d266f-983f-5503-af02-e1e77f9e3b81" Scope="perMachine">
     <!-- Stable UpgradeCode above: detects installed agent, major-upgrades
          in place (no duplicate Programs entry), same-version run shows
@@ -93,13 +93,13 @@
                   ExeCommand="cmd.exe /c del /q &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent.json&quot; &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent-paused.json&quot; &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent-status.json&quot; &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent-tray.log&quot;" />
     <CustomAction Id="StopAgentTask" Directory="INSTALLFOLDER" Execute="immediate"
                   Impersonate="yes" Return="ignore"
-                  ExeCommand="schtasks.exe /End /TN &quot;KirraNVR Agent&quot;" />
+                  ExeCommand="powershell.exe -NoProfile -WindowStyle Hidden -Command &quot;schtasks.exe /End /TN 'KirraNVR Agent'&quot;" />
     <CustomAction Id="KillOldAgent" Directory="INSTALLFOLDER" Execute="immediate"
                   Impersonate="yes" Return="ignore"
-                  ExeCommand="taskkill.exe /IM KirraNVRAgent.exe /F" />
+                  ExeCommand="powershell.exe -NoProfile -WindowStyle Hidden -Command &quot;taskkill.exe /IM KirraNVRAgent.exe /F&quot;" />
     <CustomAction Id="StartAgentTask" Directory="INSTALLFOLDER" Execute="immediate"
                   Impersonate="yes" Return="ignore"
-                  ExeCommand="schtasks.exe /Run /TN &quot;KirraNVR Agent&quot;" />
+                  ExeCommand="powershell.exe -NoProfile -WindowStyle Hidden -Command &quot;schtasks.exe /Run /TN 'KirraNVR Agent'&quot;" />
     <CustomAction Id="LaunchTray" Directory="INSTALLFOLDER" Execute="immediate"
                   Impersonate="yes" Return="ignore"
                   ExeCommand="powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]KirraNVRAgentTray.ps1&quot;" />

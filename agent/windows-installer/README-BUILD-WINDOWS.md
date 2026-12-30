@@ -1,4 +1,4 @@
-# Build KirraNVR Desktop Agent EXE + MSI on your Windows desktop (0.3.6)
+# Build KirraNVR Desktop Agent EXE + MSI on your Windows desktop (0.3.7)
 
 One command, same build-kit structure as KirraBackup / KirraWatch.
 No token or password in any build script — never add one.
@@ -39,8 +39,8 @@ The wrapper runs `build-windows.ps1` with `-ExecutionPolicy Bypass`
    OpenCV capture.
 3. Builds the installers and **verifies both exist**, printing full
    path, size in bytes and SHA256 for each:
-   - `Output\KirraNVRAgent-Setup-0.3.6.exe` (Inno Setup)
-   - `Output\KirraNVRAgent-0.3.6.msi` (WiX 5)
+   - `Output\KirraNVRAgent-Setup-0.3.7.exe` (Inno Setup)
+   - `Output\KirraNVRAgent-0.3.7.msi` (WiX 5)
 4. Prints install / upgrade / uninstall test steps. If either installer
    is missing it fails loudly and says which dependency to fix.
 
@@ -50,7 +50,7 @@ a UAC prompt to install itself.
 
 ## Install / upgrade / uninstall test
 
-1. **Install/upgrade:** run `KirraNVRAgent-Setup-0.3.6.exe` (or the MSI)
+1. **Install/upgrade:** run `KirraNVRAgent-Setup-0.3.7.exe` (or the MSI)
    as admin. It installs to `C:\Program Files\KirraNVRAgent`; config,
    token, pause/status and logs live in `C:\ProgramData\KirraNVRAgent`
    (writable, never Program Files). The installer **detects the installed version** first: EXE shows
@@ -60,8 +60,8 @@ a UAC prompt to install itself.
    tray and scheduled task are stopped cleanly, files replaced, tray/agent
    restarted. Upgrading **keeps your existing server + token + confirmed
    camera + pause/logs** in ProgramData — no re-pair, no paste again.
-   Silent upgrade: `KirraNVRAgent-Setup-0.3.6.exe /VERYSILENT` or
-   `msiexec /i KirraNVRAgent-0.3.6.msi /qn`.
+   Silent upgrade: `KirraNVRAgent-Setup-0.3.7.exe /VERYSILENT` or
+   `msiexec /i KirraNVRAgent-0.3.7.msi /qn`.
    Fresh install asks for KirraNVR address + token (KirraNVR →
    Sources → 💻 Desktop Agents → Pair new desktop (collect token) or Create token / Show existing), or leave
    blank and configure after install.
@@ -84,9 +84,9 @@ a UAC prompt to install itself.
    It asks whether to delete settings/token: **Yes** = complete
    removal, **No** (default) = keep for clean reinstall/upgrade.
    MSI silent complete removal:
-   `msiexec /x KirraNVRAgent-0.3.6.msi /qn KIRRA_DELETE_DATA=1`
+   `msiexec /x KirraNVRAgent-0.3.7.msi /qn KIRRA_DELETE_DATA=1`
    Silent install:
-   `msiexec /i KirraNVRAgent-0.3.6.msi /qn SERVER=https://nas:8448 TOKEN=<paste-token>`
+   `msiexec /i KirraNVRAgent-0.3.7.msi /qn SERVER=https://nas:8448 TOKEN=<paste-token>`
 
 ## If the build fails
 

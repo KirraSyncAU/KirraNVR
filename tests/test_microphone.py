@@ -65,8 +65,8 @@ class MicrophoneTests(unittest.TestCase):
         self.assertIn("MIC LIVE", app.PAGE)
         self.assertIn("audio.wav", app.PAGE)
     def test_version(self):
-        self.assertEqual(app.VERSION, "0.3.6")
-        self.assertEqual(agent.AGENT_VERSION, "0.3.6")
+        self.assertEqual(app.VERSION, "0.3.7")
+        self.assertEqual(agent.AGENT_VERSION, "0.3.7")
 
 if __name__ == "__main__":
     unittest.main()

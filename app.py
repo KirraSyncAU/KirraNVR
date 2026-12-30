@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.6"
+VERSION = "0.3.7"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 # Windows Desktop Agent BuildKit, bundled with the app and served from
 # Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
@@ -34,15 +34,15 @@ BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by instal
 # the raw-main URL is only a fallback for single-file (app.py-only)
 # installs that have no downloads/ folder beside them.
 AGENT_BUILDKIT = {
- "version":"0.3.6",
- "filename":"KirraNVRAgent-BuildKit-0.3.6.zip",
- "size":62995,
- "sha256":"9951fc4ce84c690a5715513bf634e22289deb107ae97c312dd010962a743d0ec",
+ "version":"0.3.7",
+ "filename":"KirraNVRAgent-BuildKit-0.3.7.zip",
+ "size":63692,
+ "sha256":"ece52d5e67e0ebd98c6ef1c57e1edfab2461e1164470bb849142a257e1afe148",
  "download_path":"/api/agent/buildkit/download",
  # In the repo the zip is stored base64 (.zip.b64): the GitHub push
  # path is UTF-8 only. A real .zip beside app.py wins when present.
  "fallback_url":("https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/"
-                 "main/downloads/KirraNVRAgent-BuildKit-0.3.6.zip.b64"),
+                 "main/downloads/KirraNVRAgent-BuildKit-0.3.7.zip.b64"),
 }
 def agent_buildkit_bytes():
     """Bundled BuildKit zip bytes (real .zip, else decoded .zip.b64),
@@ -3449,7 +3449,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .badge.src-sso{background:#1e3a5f;border-color:#2f5b8f}.badge.src-app{background:#1e4d33;border-color:#2f7d52}.badge.src-pam{background:#5a4a1e;border-color:#8f752f}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.6</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.7</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -3527,20 +3527,20 @@ desktop</b>, and Pause/Stop there stops it instantly (privacy). Tokens are gener
 KirraNVR (KirraNAS does not mint them) and stored encrypted; revoke any time.
 Configure the agent in its browser page:
 <b>http://127.0.0.1:8771/</b> on that desktop (tray → Configure opens it).</p>
-<div class=card style="margin:8px 0"><b>⬇️ Download Windows agent (BuildKit 0.3.6)</b>
+<div class=card style="margin:8px 0"><b>⬇️ Download Windows agent (BuildKit 0.3.7)</b>
 <p class=muted>Get the agent for a Windows PC straight from this KirraNVR — no
 GitHub trip needed. This download is the <b>BuildKit zip, not a ready-made
 EXE/MSI</b>: unzip it on that Windows computer and double-click
 <b>Build-All.cmd</b> — it installs what it needs (Python, Inno Setup, WiX,
 FFmpeg via winget) and builds the <b>Setup EXE and MSI</b> there; then run
 either installer. Upgrading keeps the saved config/token (no re-pair).</p>
-<div class=row><a href="/api/agent/buildkit/download" download><button>⬇️ Download Windows agent — KirraNVRAgent-BuildKit-0.3.6.zip</button></a>
-<span class=muted>Version <b>0.3.6</b> · 62,995 bytes (~57 KB) · <span id=agentBuildkitSource>bundled with this KirraNVR</span></span></div>
+<div class=row><a href="/api/agent/buildkit/download" download><button>⬇️ Download Windows agent — KirraNVRAgent-BuildKit-0.3.7.zip</button></a>
+<span class=muted>Version <b>0.3.7</b> · 63,692 bytes (~57 KB) · <span id=agentBuildkitSource>bundled with this KirraNVR</span></span></div>
 <div class=row><label>SHA256</label><input id=agentBuildkitSha readonly size=66
-value="9951fc4ce84c690a5715513bf634e22289deb107ae97c312dd010962a743d0ec">
+value="ece52d5e67e0ebd98c6ef1c57e1edfab2461e1164470bb849142a257e1afe148">
 <button class=ghost onclick=copyTextEl('agentBuildkitSha','SHA256 copied')>📋 Copy</button></div>
 <p class=muted>Check it on Windows (PowerShell):
-<code>Get-FileHash .\KirraNVRAgent-BuildKit-0.3.6.zip -Algorithm SHA256</code>
+<code>Get-FileHash .\KirraNVRAgent-BuildKit-0.3.7.zip -Algorithm SHA256</code>
 — it must match the SHA256 above before you build.</p>
 <p class=muted><b>Steps:</b> 1) Download + unzip on the Windows PC.
 2) Double-click <b>Build-All.cmd</b> and let it build the EXE/MSI.
@@ -3713,7 +3713,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.6</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.7</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3725,10 +3725,10 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.6</b></p>
+<p><b>What's new in 0.3.7</b></p>
 <ul class=muted>
-<li>⬇️ Download Windows agent in Sources → 💻 Desktop Agents — BuildKit 0.3.6 zip bundled in KirraNVR (version + SHA256 shown; Build-All.cmd builds the EXE/MSI)</li>
-<li>🛠️ Desktop Agent BuildKit 0.3.6 — Inno installer compile fix (upgrade/token preserved)</li>
+<li>⬇️ Download Windows agent in Sources → 💻 Desktop Agents — BuildKit 0.3.7 zip bundled in KirraNVR (version + SHA256 shown; Build-All.cmd builds the EXE/MSI)</li>
+<li>🛠️ Desktop Agent BuildKit 0.3.7 — Inno installer compile fix (upgrade/token preserved)</li>
 <li>📡 Sources menu — Other NVRs + 💻 Desktop Agents in one place; desktop cameras stay normal in Live/Playback with 💻 badge</li>
 <li>⬆️ Desktop Agent installer detects installed version and upgrades in place (config/token kept, no re-pair)</li>
 <li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
@@ -3743,7 +3743,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.6</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.7</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -3795,7 +3795,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.6',appBuild='';
+let appVersion='0.3.7',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));

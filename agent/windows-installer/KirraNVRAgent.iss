@@ -1,10 +1,10 @@
 ; KirraNVR Desktop Agent - Inno Setup script (EXE installer)
 ; Build: ISCC.exe KirraNVRAgent.iss   (after PyInstaller, dist\*.exe)
-; Silent: KirraNVRAgent-Setup-0.3.6.exe /VERYSILENT /SERVER=https://nas:8448 /TOKEN=<token>
+; Silent: KirraNVRAgent-Setup-0.3.7.exe /VERYSILENT /SERVER=https://nas:8448 /TOKEN=<token>
 ; Outbound only to KirraNVR (LAN/Tailscale) - no inbound firewall rule,
 ; no port forwarding. Camera streams only after desktop confirmation.
 #define MyAppName "KirraNVR Agent"
-#define MyAppVersion "0.3.6"
+#define MyAppVersion "0.3.7"
 #define MyAppPublisher "KirraSync AU"
 
 [Setup]

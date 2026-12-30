@@ -1,4 +1,7 @@
 # Changelog
+
+## 0.3.7 — Silent Windows agent, no black console (30 Dec 2026)
+- 🔇 **ffmpeg black window fixed (Rasel screenshot):** every Windows subprocess the agent spawns — ffmpeg camera capture, microphone, preview, device detect and schtasks — now uses `CREATE_NO_WINDOW` + `SW_HIDE` with stdin closed, so no black console pops on the desktop. ffmpeg errors go to `C:\ProgramData\KirraNVRAgent\kirranvr-agent-ffmpeg.log` (size-capped) instead of a window. Tray Configure/Restart launch hidden, MSI stop/kill/start actions run hidden, logon task is hidden in Task Scheduler. Camera/mic/profiles unchanged; upgrade keeps token/camera/config, no re-pair. Rebuild agent with BuildKit 0.3.7.
 ## 0.3.6 — Streaming profiles, slow-streaming fix (30 Dec 2026)
 - 📶 **Profiles:** Low 640×360 15fps q55 (grid), **Balanced 854×480 15fps q65 (default)**, High 1280×720 q75, Original. Resize before encode, latest-frame-only (stale skipped), keep-alive connection (no handshake per frame), server MJPEG no-buffering/flush, stats resolution/fps/kbps/latency in Live, auto-degrade on slow network with recovery, recording profile separate from live stream. Microphone opt-in default OFF unchanged. Rebuild agent BuildKit 0.3.6; token/camera preserved.
 ## 0.3.5 — Opt-in microphone recording, default OFF (30 Dec 2026)

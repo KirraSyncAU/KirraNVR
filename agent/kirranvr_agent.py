@@ -28,7 +28,7 @@ import argparse, json, os, platform, re, shutil, socket, ssl, subprocess
 import sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
-AGENT_VERSION = "0.3.6"
+AGENT_VERSION = "0.3.7"
 # Streaming profiles (Rasel: slow streaming fix). Resize BEFORE encode,
 # latest-frame-only, keep-alive connection. Balanced is default.
 STREAM_PROFILES={
@@ -58,6 +58,34 @@ MIC_CHUNK_BYTES=3200  # 0.1s s16le mono 16kHz
 CONFIG_NAME = "kirranvr-agent.json"
 PAUSE_NAME = "kirranvr-agent-paused.json"
 STATUS_NAME = "kirranvr-agent-status.json"
+
+# --- Silent Windows subprocesses (Rasel 30 Dec: ffmpeg black console
+# popping on desktop). The agent exe is windowed (console=False), so
+# every console child (ffmpeg capture/mic/preview/detect, schtasks)
+# MUST use CREATE_NO_WINDOW + SW_HIDE or Windows flashes a black
+# console window. stderr goes to the ProgramData log, never a window.
+CREATE_NO_WINDOW = 0x08000000
+def silent_kwargs():
+    """subprocess kwargs that guarantee no console window on Windows.
+    No-op elsewhere. stdin DEVNULL so children never wait on a console."""
+    if platform.system() != "Windows":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0  # SW_HIDE
+    return {"creationflags": CREATE_NO_WINDOW, "startupinfo": si,
+            "stdin": subprocess.DEVNULL}
+def agent_log_file(name="kirranvr-agent-ffmpeg.log"):
+    """Append-mode log in the data dir (ProgramData on Windows),
+    size-capped by truncation; falls back to DEVNULL."""
+    try:
+        d = data_dir_for(); d.mkdir(parents=True, exist_ok=True)
+        f = d / name
+        if f.exists() and f.stat().st_size > 2_000_000:
+            f.write_bytes(f.read_bytes()[-500_000:])
+        return open(f, "ab")
+    except Exception:
+        return subprocess.DEVNULL
 
 def default_config_path():
     """Windows installed agent: config/token/state/logs live in
@@ -255,7 +283,7 @@ def parse_v4l2_devices(text):
 
 def _run_capture(cmd, timeout=15):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **silent_kwargs())
         return (r.stdout or "") + (r.stderr or "")
     except Exception:
         return ""
@@ -646,7 +674,8 @@ class AgentRunner:
                 self._stop.wait(5); continue
             try:
                 self._mic_proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,
-                                                stderr=subprocess.DEVNULL)
+                                                stderr=agent_log_file(),
+                                                **silent_kwargs())
                 self.status("🎙 MIC LIVE — microphone recording to KirraNVR "
                             "(mute/pause any time).")
                 self._status_file("live")
@@ -725,7 +754,8 @@ class AgentRunner:
             raise RuntimeError("No capture method: install ffmpeg or "
                                "opencv-python (pip install opencv-python).")
         self._proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
-                                      stderr=subprocess.DEVNULL)
+                                      stderr=agent_log_file(),
+                                      **silent_kwargs())
         try:
             for jpeg in iter_jpeg_frames(self._proc.stdout):
                 if self._stop.is_set() or self.paused:
@@ -976,7 +1006,7 @@ def capture_preview(device, fps=5):
     if not cmd:
         raise RuntimeError("No capture method: install ffmpeg or opencv-python.")
     cmd=cmd[:-1]+["-frames:v","1","-f","mjpeg","-"]
-    proc=subprocess.run(cmd,capture_output=True,timeout=15)
+    proc=subprocess.run(cmd,capture_output=True,timeout=15,**silent_kwargs())
     for jpeg in iter_jpeg_frames(__import__("io").BytesIO(proc.stdout)):
         return jpeg
     raise RuntimeError("Camera gave no frame — in use by another app, "
@@ -1788,10 +1818,10 @@ def main(argv=None):
             print("Scheduled task is Windows-only."); return 1
         if args.remove_task:
             subprocess.run(["schtasks.exe", "/End", "/TN", "KirraNVR Agent"],
-                           capture_output=True)
+                           capture_output=True, **silent_kwargs())
             r = subprocess.run(["schtasks.exe", "/Delete", "/TN",
                                 "KirraNVR Agent", "/F"], capture_output=True,
-                               text=True)
+                               text=True, **silent_kwargs())
             print("KirraNVR Agent logon task removed.")
             return 0
         exe = sys.executable
@@ -1806,7 +1836,15 @@ def main(argv=None):
         r = subprocess.run(["schtasks.exe", "/Create", "/TN",
                             "KirraNVR Agent", "/SC", "ONLOGON", "/IT",
                             "/RL", "LIMITED", "/F", "/TR", tr],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, **silent_kwargs())
+        if r.returncode == 0:
+            # Hide the task in Task Scheduler (no desktop presence);
+            # agent exe is windowed and children are CREATE_NO_WINDOW.
+            subprocess.run(["powershell.exe","-NoProfile","-WindowStyle",
+                            "Hidden","-Command",
+                            "Set-ScheduledTask -TaskName 'KirraNVR Agent' "
+                            "-Settings (New-ScheduledTaskSettingsSet -Hidden)"],
+                           capture_output=True, **silent_kwargs())
         print((r.stdout or r.stderr or "").strip())
         return r.returncode
     if args.web or (args.configure and not (args.server or args.token)):

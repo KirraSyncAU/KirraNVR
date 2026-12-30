@@ -75,7 +75,7 @@ $add = { param($label, $action) $i = $menu.Items.Add($label); $i.Add_Click($acti
   else { Show-Msg "KirraNVR Agent" "Not configured yet - use Configure (browser page) first." }
 } | Out-Null
 & $add "Configure (browser page)" {
-  Start-Process $exe -ArgumentList "--configure --config `"$Config`""
+  Start-Process $exe -WindowStyle Hidden -ArgumentList "--configure --config `"$Config`""
 } | Out-Null
 $pauseItem = & $add "Pause camera (privacy)" {
   if (Test-Paused) {
@@ -103,7 +103,7 @@ if (Test-Paused) { $pauseItem.Text = "Resume camera" }
   Start-Process "https://github.com/KirraSyncAU/KirraNVR"
 } | Out-Null
 & $add "Restart agent" {
-  Start-Process powershell -Verb RunAs -ArgumentList "-NoProfile -Command schtasks.exe /End /TN 'KirraNVR Agent'; schtasks.exe /Run /TN 'KirraNVR Agent'"
+  Start-Process powershell -Verb RunAs -WindowStyle Hidden -ArgumentList "-NoProfile -WindowStyle Hidden -Command schtasks.exe /End /TN 'KirraNVR Agent'; schtasks.exe /Run /TN 'KirraNVR Agent'"
   Show-Msg "KirraNVR Agent" "Restart requested (admin prompt)."
 } | Out-Null
 & $add "Uninstall KirraNVR Agent" {

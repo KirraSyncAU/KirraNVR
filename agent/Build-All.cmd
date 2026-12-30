@@ -1,5 +1,5 @@
 @echo off
-rem KirraNVRAgent BuildKit 0.3.6 - build Desktop Agent EXE + MSI in one go.
+rem KirraNVRAgent BuildKit 0.3.7 - build Desktop Agent EXE + MSI in one go.
 rem Standalone kit: Build-All.cmd + README-BUILD-KIT.md sit beside agent\
 rem (in the repo this file lives in agent\ - the kit root copy is the
 rem one to double-click after unzipping).
@@ -10,7 +10,7 @@ setlocal
 cd /d "%~dp0"
 set KIRRA_NO_PAUSE=1
 echo ============================================================
-echo  KirraNVRAgent BuildKit 0.3.6 - Desktop Agent EXE + MSI
+echo  KirraNVRAgent BuildKit 0.3.7 - Desktop Agent EXE + MSI
 echo  Dependencies install automatically via winget if missing.
 echo ============================================================
 if exist "%~dp0agent\windows-installer\Build-KirraNVRAgent.cmd" (
@@ -25,7 +25,7 @@ if exist "%~dp0agent\windows-installer\Build-KirraNVRAgent.cmd" (
   exit /b 1
 )
 echo.
-echo Building KirraNVR Desktop Agent 0.3.6 ...
+echo Building KirraNVR Desktop Agent 0.3.7 ...
 call "%BUILDCMD%"
 if errorlevel 1 (
   echo BUILD FAILED - read message above, fix that one thing, run Build-All again.
@@ -35,8 +35,8 @@ if errorlevel 1 (
 echo.
 echo ============================================================
 echo  BUILD ALL OK - 2 installers:
-echo    %OUTDIR%\KirraNVRAgent-Setup-0.3.6.exe
-echo    %OUTDIR%\KirraNVRAgent-0.3.6.msi
+echo    %OUTDIR%\KirraNVRAgent-Setup-0.3.7.exe
+echo    %OUTDIR%\KirraNVRAgent-0.3.7.msi
 echo  SmartScreen may warn (unsigned): More info -^> Run anyway,
 echo  only for this trusted build you just made.
 echo  Next: install, keep both post-install ticks, Configure +

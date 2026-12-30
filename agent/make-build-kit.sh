@@ -5,7 +5,7 @@
 # Same structure/guards as Ashi's KirraBackup/KirraWatch kits.
 set -euo pipefail
 cd "$(dirname "$0")"   # agent/
-VER="${1:-0.3.6}"
+VER="${1:-0.3.7}"
 OUT="${2:-$HOME/workspace/your_files/kirranvr/KirraNVRAgent-BuildKit-$VER.zip}"
 STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 ROOT="$STAGE/KirraNVRAgent-BuildKit-$VER"; mkdir -p "$ROOT/agent"
