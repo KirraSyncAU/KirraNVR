@@ -3228,7 +3228,7 @@ function renderAgentPanel(){const p=agentPanel||{};
   ['Last used',p.last_used||'never'],['Status',p.status]];
  d.innerHTML='<table>'+rows.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1]??'')}</td></tr>`).join('')+'</table>';
  const w=document.getElementById('agentPanelWarning');
- if(w)w.textContent='⚠️ '+(p.warning||'Each desktop gets its own token. Pair/create a token for each computer; do not copy another desktop's token. Reinstalling same desktop: reveal/reuse its existing token.');}
+ if(w)w.textContent='⚠️ '+(p.warning||'Each desktop gets its own token. Pair/create a token for each computer; do not copy another desktop’s token. Reinstalling same desktop: reveal/reuse its existing token.');}
 function renderAgentTokens(){const el=document.getElementById('agentTokenList');if(!el)return;
  const sso=(agentPanel||{}).reveal_mode=='sso-confirm';
  el.innerHTML=agentTokens.length?agentTokens.map(t=>`<div class=card style="margin:8px 0">

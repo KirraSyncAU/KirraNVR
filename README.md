@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/icon.svg" width="96" alt="KirraNVR icon"></p>
+
 # KirraNVR — cameras made easy
 
 **Auto-discover your cameras, one-click add, record to your NAS — open
@@ -8,9 +10,18 @@ KirraNVR is the camera/NVR app from
 any Linux server. Other NVRs make you hunt for RTSP paths and edit YAML.
 KirraNVR finds your cameras for you and suggests exactly how to add them.
 
-![KirraNVR live view](docs/screenshot-live.svg)
-![KirraNVR discover wizard](docs/screenshot-discover.svg)
-![KirraNVR playback timeline](docs/screenshot-playback.svg)
+## Screenshots (demo data)
+
+![Live view](docs/screenshots/02-live.svg)
+![Add camera](docs/screenshots/03-add-camera.svg)
+![Other NVRs](docs/screenshots/04-other-nvrs.svg)
+![Playback](docs/screenshots/05-playback.svg)
+![Alerts](docs/screenshots/06-alerts.svg)
+![Settings](docs/screenshots/07-settings.svg)
+![Desktop Agent token panel](docs/screenshots/08-desktop-agent.svg)
+![Help → About](docs/screenshots/09-help-about.svg)
+![First-run setup wizard](docs/screenshots/10-setup-wizard.svg)
+![Login](docs/screenshots/01-login.svg)
 
 ## First-run setup wizard
 
@@ -101,15 +112,41 @@ LAN claiming admin on an existing install.
   zones, camera-VLAN wizard (phase 3). See
   [docs/DESIGN.md](docs/DESIGN.md).
 
-## Install
+## Installation
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/install.sh | sudo bash
-```
+Same pattern as every Kirra app — pick how you run it, then the
+first-run wizard, token connect (Desktop Agent), update and uninstall
+work the same way everywhere, including Windows.
 
-Then open `http://<server-ip>:8770/` and sign in with your Linux
-username/password. In KirraNAS, install KirraNVR from the App Store /
-dock and open it through the gatekeeper with your KirraNAS login.
+| Type | How | Best for |
+|---|---|---|
+| 🏠 KirraNAS App Store | Install KirraNVR from the App Store / dock, open through Gatekeeper with KirraNAS SSO | KirraNAS users (recommended) |
+| 🐧 Native (Debian/Ubuntu) | `curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/install.sh \| sudo bash` then open `http://<server-ip>:8770/` | Any Linux server / NAS |
+| 🐳 Docker | `docker build -t kirranvr . && docker run -d --name kirranvr --network host -v kirranvr-data:/data kirranvr` | Docker hosts |
+| 📦 LXC (Proxmox) | Create a Debian 12 LXC (unprivileged + nesting, onboot), then run the native curl install inside it | Proxmox test/production CT |
+| 🪟 Windows Desktop Agent EXE/MSI | BuildKit: unzip, double-click `Build-All.cmd` (winget installs Python/Inno/.NET/WiX/FFmpeg), install the Setup EXE or MSI it builds; tray → Configure opens `http://127.0.0.1:8771/` | Adding a Windows PC webcam — see [agent/README.md](agent/README.md) |
+
+![First-run setup wizard](docs/screenshots/10-setup-wizard.svg)
+
+**First run:** fresh install lands on the setup wizard — Continue with
+KirraNAS SSO, create your own KirraNVR admin, or use your Linux account.
+
+![Desktop Agent token panel](docs/screenshots/08-desktop-agent.svg)
+
+**Desktop Agent token:** Settings → Desktop Agent — unique token per
+desktop, always-visible panel (Agent URL, hostname/IP/port/status),
+Show existing with admin re-entry, Copy/Hide, auto-hide 60s, Generate
+NEW replaces only that desktop; or Pair new desktop with a one-time
+code the agent collects on its loopback page `http://127.0.0.1:8771/`.
+Same PC again: Reconnect this PC — no duplicate camera.
+
+**Update:** re-run the same install command (native/LXC), pull/rebuild
+the image (Docker), or install the newer EXE/MSI over the top
+(Windows) — cameras, recordings and tokens are preserved.
+**Uninstall:** remove the app/service/container; recordings and
+`config.json` stay until you delete them yourself. Desktop Agent:
+uninstall keeps its data by default so reinstall resumes the same
+camera; delete-data uses Reconnect this PC.
 
 ## Try the demo (no cameras needed)
 

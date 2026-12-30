@@ -1428,3 +1428,17 @@ class ReconnectIdentityTests(unittest.TestCase):
         for needle in ("Reconnect this PC","auto-reconnects",
                        "existing token collected","no duplicate"):
             self.assertIn(needle,agent)
+
+class PageJavaScriptSyntaxTests(unittest.TestCase):
+    def test_page_script_parses(self):
+        # Regression 30 Dec 2026: an unescaped apostrophe in a JS string
+        # broke every tab handler on the page. Parse the real script.
+        import re, shutil, subprocess, tempfile
+        scripts=re.findall(r"<script>(.*?)</script>",app.PAGE,re.S)
+        self.assertTrue(scripts)
+        node=shutil.which("node")
+        if not node: self.skipTest("node not available")
+        with tempfile.NamedTemporaryFile("w",suffix=".js",delete=False) as f:
+            f.write("\n".join(scripts)); path=f.name
+        r=subprocess.run([node,"--check",path],capture_output=True,text=True)
+        self.assertEqual(r.returncode,0,r.stderr)
