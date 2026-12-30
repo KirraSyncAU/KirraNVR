@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.10 — System tab loading fix (30 Dec 2026)
+- System tab renders basic storage instantly, 8s timeout with plain Retry, cached ffmpeg/rclone/IP lookups, single storage scan, no write-probe on load. Download Windows agent unchanged.
+
 ## 0.3.9 — System tab, destination picker, rclone (30 Dec 2026)
 - 🖥️ **System tab:** deployment mode, host/version/uptime, CPU/memory/disk graphs (1-minute samples, 3 h), camera/recorder status, ffmpeg, warnings.
 - 🏷️ **Mode detection:** KirraNAS app HDD figures labelled NAS host/pool/share; standalone labelled local disk; plain container labelled container filesystem — never presented as a physical HDD.

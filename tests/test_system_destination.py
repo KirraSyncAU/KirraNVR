@@ -50,7 +50,7 @@ class SystemDestinationTests(unittest.TestCase):
         for k in ("version","hostname","uptime_s","history","storage",
                   "warnings","rclone","deployment","destination"):
             self.assertIn(k, info)
-        self.assertEqual(info["version"],"0.3.9")
+        self.assertEqual(info["version"],"0.3.10")
         self.assertTrue(info["history"])
 
     def test_rclone_status_test_and_fallback(self):
@@ -73,3 +73,16 @@ class SystemDestinationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class SystemLoadingFixTests(unittest.TestCase):
+    def test_loadsystem_timeout_retry_and_instant_basic(self):
+        html = app.PAGE
+        for needle in ("AbortController","api('/api/system',null,8000)",
+                       "System details timed out","↻ Retry","_lastState"):
+            self.assertIn(needle, html)
+    def test_system_info_fast_no_write_probe(self):
+        import time as _t
+        cfg = {"cameras":[],"storage_path":"/tmp","retention_days":14,"alerts":{},"alerts_log":[],"audit":[],"oidc":{}}
+        t0=_t.time(); info=app.system_info(cfg); dt=_t.time()-t0
+        self.assertLess(dt, 5)
+        self.assertEqual(info["version"], app.VERSION)

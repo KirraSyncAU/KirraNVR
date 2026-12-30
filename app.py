@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.9"
+VERSION = "0.3.10"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 # Windows Desktop Agent BuildKit, bundled with the app and served from
 # Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
@@ -3677,7 +3677,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .hddBanner.red{background:#571f2b;border:1px solid #ff6b81;font-weight:600}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.9</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.10</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -3976,7 +3976,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.9</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.10</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3988,7 +3988,7 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.9</b></p><ul>
+<p><b>What's new in 0.3.10</b></p><ul>
 <li>🖥️ <b>System tab:</b> host/version/uptime, CPU/memory/disk graphs, camera/recorder status and warnings in one place.</li>
 <li>📁 <b>Recording destination picker:</b> local folder, mounted network share or rclone mount — Test before switching; old recordings are preserved and stay playable.</li>
 <li>☁️ <b>rclone:</b> connect a remote folder by mount or background sync with local cache fallback (recording never stops if the remote is down). Credentials stay in rclone's own config.</li></ul>
@@ -4012,9 +4012,9 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.9</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.10</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
-async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
+async function api(p,d,timeoutMs){const ctl=timeoutMs?new AbortController():null;const t=ctl?setTimeout(()=>ctl.abort(),timeoutMs):null;try{const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined,signal:ctl?ctl.signal:undefined});return await r.json()}finally{if(t)clearTimeout(t)}}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 /* In-app status: floating toast + dialog — never browser alert/confirm/prompt popups. */
 function toast(msg,kind){let box=document.getElementById('toasts');
@@ -4064,7 +4064,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.9',appBuild='';
+let appVersion='0.3.10',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -4251,7 +4251,7 @@ function resetUserPass(u){const ov=document.createElement('div');ov.className='d
  if(window.kirraPwHealthAttach)kirraPwHealthAttach(ov);
  pwEl.focus();}
 async function deleteUser(u){if(await confirmDlg('Delete KirraNVR user '+u+'? Recordings and cameras are not affected.'))await userAct({action:'delete',username:u});}
-async function load(){const s=await api('/api/state');myRole=s.role||'viewer';renderUsers(s.users||[]);cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
+async function load(){const s=await api('/api/state');window._lastState=s;myRole=s.role||'viewer';renderUsers(s.users||[]);cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
  brands=s.brands||[];agentTokens=s.agent_tokens||[];agentPanel=s.agent_panel||{};renderAgentPanel();renderAgentTokens();
  $('#who').textContent=s.user||'';renderNvrs();
  appVersion=s.version||appVersion;appBuild=s.build||'';
@@ -4691,8 +4691,11 @@ function drawGraph(id,vals,label,color){const c=document.getElementById(id);if(!
   const py=c.height-8-((v-mn)/(mx-mn||1))*(c.height-34);
   i?x.lineTo(px,py):x.moveTo(px,py);});x.stroke();
  x.fillText('now '+vals[vals.length-1]+' · max '+mx,6,c.height-0+0);}
-async function loadSystem(){const r=await api('/api/system');const el=$('#sysInfo');
- if(!r.ok){el.textContent=r.error||'Admin only.';return;}
+async function loadSystem(){const el=$('#sysInfo');const ls=window._lastState||{};const st0=ls.storage_status;
+ if(st0&&!window._sysLoaded)el.innerHTML='<b>KirraNVR '+esc(ls.version||appVersion)+'</b> · 💽 '+esc((st0.deployment||{}).hdd_label||'HDD')+': <b>'+fmtGb(st0.disk_free_bytes)+' free</b> / '+fmtGb(st0.disk_total_bytes)+' · 🎞️ Recordings '+fmtGb(st0.recordings_bytes)+' · Keep '+st0.retention_days+' days<br><span class=muted>Loading full system details…</span>';
+ let r;try{r=await api('/api/system',null,8000);}catch(e){el.innerHTML='⚠️ System details timed out or could not load. Basic storage above is still correct. <button class=ghost onclick=loadSystem()>↻ Retry</button>';return;}
+ if(!r.ok){el.innerHTML=esc(r.error||'Admin only.')+' <button class=ghost onclick=loadSystem()>↻ Retry</button>';return;}
+ window._sysLoaded=1;
  const st=r.storage,dep=r.deployment||{};
  el.innerHTML='<b>'+esc(dep.label||'')+'</b> · '+esc(dep.hdd_label||'')+'<br><span class=muted>'+esc(dep.note||'')+'</span>'
  +'<br>KirraNVR <b>'+esc(r.version)+'</b>'+(r.build?' build '+esc(r.build):'')+' · Host <b>'+esc(r.hostname)+'</b> ('+esc((r.ips||[]).join(', '))+') · '+esc(r.platform)+' · Python '+esc(r.python)
@@ -5321,6 +5324,9 @@ class Handler(BaseHTTPRequestHandler):
 _STARTED = time.time()
 _SYS_HISTORY = []          # [{t,cpu,mem_pct,free_gb,rec_gb}]
 _RCLONE_PROC = {"proc":None, "state":"off", "message":"", "last_sync":""}
+_RCLONE_CACHE = {"t":0,"remotes":[]}
+_FFMPEG_CACHE = {"t":0,"version":""}
+_IPS_CACHE = {"t":0,"ips":[]}
 
 def _mem_info():
     total = avail = 0
@@ -5331,13 +5337,13 @@ def _mem_info():
     except Exception: pass
     return total, avail
 
-def system_sample(cfg=None):
+def system_sample(cfg=None, st=None):
     cfg = cfg or load_config()
     try: load1 = os.getloadavg()[0]
     except Exception: load1 = 0.0
     cpus = os.cpu_count() or 1
     total, avail = _mem_info()
-    st = storage_status(cfg)
+    st = st or storage_status(cfg)
     sample = {"t":int(time.time()), "cpu_pct":round(min(100,load1/cpus*100),1),
               "mem_pct":round((total-avail)/total*100,1) if total else 0,
               "free_gb":round(st["disk_free_bytes"]/1024**3,2),
@@ -5358,13 +5364,14 @@ def rclone_cfg(cfg=None):
 def rclone_status(cfg=None):
     cfg = cfg or load_config(); rc = rclone_cfg(cfg)
     exe = shutil.which("rclone")
-    remotes = []
-    if exe:
+    remotes = list(_RCLONE_CACHE["remotes"])
+    if exe and time.time()-_RCLONE_CACHE["t"] > 60:
         try:
             out = subprocess.run([exe,"listremotes"],capture_output=True,
-                                 text=True,timeout=10)
+                                 text=True,timeout=2)
             remotes = [r.rstrip(":") for r in out.stdout.splitlines() if r.strip()]
-        except Exception: pass
+            _RCLONE_CACHE.update(t=time.time(),remotes=remotes)
+        except Exception: _RCLONE_CACHE["t"]=time.time()
     proc = _RCLONE_PROC.get("proc")
     mounted = bool(proc and proc.poll() is None)
     return {"installed":bool(exe), "remotes":remotes, "config":rc,
@@ -5510,14 +5517,17 @@ def destination_switch(cfg, path):
 
 def system_info(cfg=None):
     cfg = cfg or load_config()
-    sample = system_sample(cfg); st = storage_status(cfg)
+    st = storage_status(cfg); sample = system_sample(cfg, st)
     total, avail = _mem_info()
     ffmpeg = shutil.which("ffmpeg"); ffver = ""
     if ffmpeg:
-        try:
-            out = subprocess.run([ffmpeg,"-version"],capture_output=True,text=True,timeout=10)
-            ffver = (out.stdout.splitlines() or [""])[0][:80]
-        except Exception: pass
+        ffver = _FFMPEG_CACHE["version"]
+        if time.time()-_FFMPEG_CACHE["t"] > 300:
+            try:
+                out = subprocess.run([ffmpeg,"-version"],capture_output=True,text=True,timeout=2)
+                ffver = (out.stdout.splitlines() or [""])[0][:80]
+            except Exception: ffver = "installed"
+            _FFMPEG_CACHE.update(t=time.time(),version=ffver)
     cams = cfg.get("cameras",[])
     recording = [c for c in cams if c["id"] in RECORDERS and RECORDERS[c["id"]].poll() is None]
     errors = [{"camera":c["name"],"error":REC_HEALTH.get(c["id"],{}).get("last_error","")}
@@ -5529,11 +5539,17 @@ def system_info(cfg=None):
     rc = rclone_status(cfg)
     if rc["config"]["enabled"] and rc["state"] == "error":
         warnings.append("⚠️ rclone: "+rc["message"])
-    dest = destination_test(cfg.get("storage_path","/srv/kirranvr")) if not DEMO else {"ok":True}
-    if not dest["ok"]: warnings.append("⚠️ Recording destination: "+dest["error"])
-    try: ips = sorted({i[4][0] for i in socket.getaddrinfo(socket.gethostname(),None)
-                       if ":" not in i[4][0]})
-    except Exception: ips = []
+    dest_path = Path(cfg.get("storage_path","/srv/kirranvr"))
+    if not DEMO and not dest_path.is_dir():
+        warnings.append("⚠️ Recording destination folder does not exist yet: "+str(dest_path)+" — use Settings → Test/Switch to create/check it.")
+    ips = list(_IPS_CACHE["ips"])
+    if time.time()-_IPS_CACHE["t"] > 300:
+        _IPS_CACHE["t"]=time.time()
+        try:
+            ips = sorted({i[4][0] for i in socket.getaddrinfo(socket.gethostname(),None)
+                          if ":" not in i[4][0]})
+            _IPS_CACHE["ips"]=ips
+        except Exception: pass
     return {"version":VERSION,"build":BUILD,"deployment":deployment_mode(cfg),"hostname":socket.gethostname(),
             "platform":sys.platform,"python":sys.version.split()[0],
             "uptime_s":int(time.time()-_STARTED),"cpus":os.cpu_count() or 1,
