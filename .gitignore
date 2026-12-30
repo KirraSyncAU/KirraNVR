@@ -11,3 +11,6 @@ agent/windows-installer/Output/
 agent/windows-installer/kirranvr.ico
 agent/*.zip
 agent/*.zip.sha256.txt
+
+# Real BuildKit zip is deployed locally; repo carries the .zip.b64
+/downloads/*.zip

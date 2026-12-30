@@ -19,6 +19,12 @@ mkdir -p /opt/kirranvr
 SRC="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$SRC/app.py" ]; then cp "$SRC/app.py" /opt/kirranvr/app.py;
 else curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/app.py -o /opt/kirranvr/app.py; fi
+# Bundled Windows Desktop Agent BuildKit zip (Sources -> Desktop Agents
+# download). Best-effort: the app falls back to GitHub main without it.
+mkdir -p /opt/kirranvr/downloads
+if [ -d "$SRC/downloads" ]; then cp -f "$SRC"/downloads/* /opt/kirranvr/downloads/ 2>/dev/null || true;
+else curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/downloads/KirraNVRAgent-BuildKit-0.3.5.zip.b64 \
+       -o /opt/kirranvr/downloads/KirraNVRAgent-BuildKit-0.3.5.zip.b64 || true; fi
 cat > /etc/pam.d/kirranvr <<'PAM'
 auth required pam_unix.so
 account required pam_unix.so

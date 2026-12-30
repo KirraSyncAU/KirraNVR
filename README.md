@@ -163,6 +163,20 @@ KirraNAS SSO, create your own KirraNVR admin, or use your Linux account.
 
 ![Desktop Agent token panel](docs/screenshots/08-desktop-agent.svg)
 
+**Download Windows agent:** Sources → 💻 Desktop Agents →
+**⬇️ Download Windows agent (BuildKit 0.3.5)** serves
+`KirraNVRAgent-BuildKit-0.3.5.zip` (60,464 bytes, SHA256
+`314cb2e2b0caca8e6b45b8a6455502139719150f8b86b1c197e034c3d3a86df5`)
+bundled with KirraNVR (`downloads/` in this repo, stored
+base64 as `.zip.b64` and decoded + hash-verified by the app;
+single-file installs fetch the same file from GitHub main — no
+release needed). It is
+the **BuildKit, not a ready EXE/MSI**: unzip on the Windows PC,
+double-click `Build-All.cmd` to build the Setup EXE + MSI there, run
+the installer, then tray → Configure (`http://127.0.0.1:8771/`), Pair
+new desktop for the one-time code, Detect cameras, check the live
+preview and Confirm.
+
 **Desktop Agent token:** Sources → 💻 Desktop Agents — unique token per
 desktop, always-visible panel (Agent URL, hostname/IP/port/status),
 Show existing with admin re-entry, Copy/Hide, auto-hide 60s, Generate
@@ -208,3 +222,5 @@ MIT licensed. Feature ideas were studied from iSpy/Agent DVR, Frigate
 (MIT) and OpenNVR (AGPL-3.0) as reference only — clean-room
 implementation, no code or branding copied; see docs/DESIGN.md and
 [COPYRIGHT.md](COPYRIGHT.md). Copyright contact: KirraSyncAU@gmail.com
+
+**🎙 Desktop microphone (opt-in, default OFF):** in the agent Configure page, Detect, pick a microphone and tick **Record microphone** only if you want sound. MIC LIVE shows in agent + KirraNVR, mute/pause closes the mic instantly, recordings get synced AAC audio and Live view has live listen. Unticked = microphone never opened.

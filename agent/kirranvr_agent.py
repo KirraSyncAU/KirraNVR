@@ -28,7 +28,9 @@ import argparse, json, os, platform, re, shutil, socket, ssl, subprocess
 import sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
-AGENT_VERSION = "0.3.4"
+AGENT_VERSION = "0.3.5"
+MIC_SAMPLE_RATE=16000
+MIC_CHUNK_BYTES=3200  # 0.1s s16le mono 16kHz
 CONFIG_NAME = "kirranvr-agent.json"
 PAUSE_NAME = "kirranvr-agent-paused.json"
 STATUS_NAME = "kirranvr-agent-status.json"
@@ -82,6 +84,11 @@ def write_status_file(cfg, device, state, config_path=None, detail=""):
             "device_id": (device or {}).get("device_id", ""),
             "server_host": server_host((cfg or {}).get("server", "")),
             "server": (cfg or {}).get("server", ""),
+            "microphone_enabled": bool((cfg or {}).get("record_microphone")),
+            "microphone_muted": bool((cfg or {}).get("microphone_muted")),
+            "microphone_name": (cfg or {}).get("microphone_name",""),
+            "mic_live": bool(state=="live" and (cfg or {}).get("record_microphone")
+                             and not (cfg or {}).get("microphone_muted")),
             "updated": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "detail": detail}
     try:
@@ -275,6 +282,90 @@ def detect_cameras():
             pass
     return devices
 
+def parse_dshow_audio_devices(text):
+    devices, in_audio = [], False
+    for line in (text or "").splitlines():
+        low=line.lower()
+        if "directshow audio devices" in low: in_audio=True; continue
+        if "directshow video devices" in low: in_audio=False; continue
+        if "alternative name" in low: continue
+        m=re.search(r'"([^"]+)"',line)
+        if m and (in_audio or "(audio)" in low):
+            name=m.group(1).strip()
+            if name and not any(d["name"]==name for d in devices):
+                devices.append({"device_id":f"mic-dshow:{name}","name":name,
+                                "kind":"mic-dshow","index":len(devices)})
+    return devices
+
+def parse_avfoundation_audio_devices(text):
+    devices, in_audio = [], False
+    for line in (text or "").splitlines():
+        low=line.lower()
+        if "avfoundation audio devices" in low: in_audio=True; continue
+        if "avfoundation video devices" in low: in_audio=False; continue
+        m=re.search(r"\[(\d+)\]\s+(.+?)\s*$",line)
+        if m and in_audio:
+            idx,name=int(m.group(1)),m.group(2).strip()
+            devices.append({"device_id":f"mic-avfoundation:{idx}:{name}",
+                            "name":name,"kind":"mic-avfoundation","index":idx})
+    return devices
+
+def parse_pactl_sources(text):
+    devices=[]
+    for line in (text or "").splitlines():
+        parts=line.split("\t") if "\t" in line else line.split()
+        if len(parts)>=2 and not parts[1].endswith(".monitor"):
+            name=parts[1]
+            devices.append({"device_id":f"mic-pulse:{name}","name":name,
+                            "kind":"mic-pulse","index":len(devices)})
+    return devices
+
+def detect_microphones():
+    """Microphones on this desktop. Listing only — nothing is opened
+    or recorded until Record microphone is ticked (default OFF)."""
+    system=platform.system(); ffmpeg=find_ffmpeg(); devices=[]
+    if system=="Windows" and ffmpeg:
+        devices=parse_dshow_audio_devices(_run_capture(
+            [ffmpeg,"-hide_banner","-list_devices","true","-f","dshow","-i","dummy"]))
+    elif system=="Darwin" and ffmpeg:
+        devices=parse_avfoundation_audio_devices(_run_capture(
+            [ffmpeg,"-hide_banner","-list_devices","true","-f","avfoundation","-i",""]))
+    elif system=="Linux":
+        if shutil.which("pactl"):
+            devices=parse_pactl_sources(_run_capture(["pactl","list","sources","short"]))
+        if not devices:
+            devices=[{"device_id":"mic-pulse:default","name":"Default microphone (PulseAudio)",
+                      "kind":"mic-pulse","index":0},
+                     {"device_id":"mic-alsa:default","name":"Default microphone (ALSA)",
+                      "kind":"mic-alsa","index":1}]
+    return devices
+
+def microphone_from_id(device_id,name=""):
+    did=device_id or ""
+    for prefix,kind in (("mic-dshow:","mic-dshow"),("mic-pulse:","mic-pulse"),
+                        ("mic-alsa:","mic-alsa")):
+        if did.startswith(prefix):
+            n=did[len(prefix):]
+            return {"device_id":did,"name":name or n,"kind":kind,"index":0}
+    if did.startswith("mic-avfoundation:"):
+        parts=did.split(":",2)
+        return {"device_id":did,"name":name or (parts[2] if len(parts)>2 else did),
+                "kind":"mic-avfoundation",
+                "index":int(parts[1]) if len(parts)>1 and parts[1].isdigit() else 0}
+    return None
+
+def ffmpeg_microphone_cmd(mic):
+    """Mic -> raw s16le mono 16kHz PCM on stdout (server muxes AAC).
+    Only ever run when record_microphone is ON and not muted/paused."""
+    ffmpeg=find_ffmpeg() or "ffmpeg"; kind=(mic or {}).get("kind","")
+    if kind=="mic-dshow": src=["-f","dshow","-i",f"audio={mic['name']}"]
+    elif kind=="mic-avfoundation": src=["-f","avfoundation","-i",f":{mic.get('index',0)}"]
+    elif kind=="mic-pulse": src=["-f","pulse","-i",mic["name"] if mic["name"]!="default" else "default"]
+    elif kind=="mic-alsa": src=["-f","alsa","-i",mic["name"]]
+    else: return None
+    return [ffmpeg,"-hide_banner","-loglevel","error"]+src+[
+        "-vn","-ac","1","-ar",str(MIC_SAMPLE_RATE),"-f","s16le","-"]
+
 # ------------------------------------------------------------------- config
 def load_agent_config(path=None):
     path = resolve_config_path(path)
@@ -292,6 +383,10 @@ def load_agent_config(path=None):
     cfg.setdefault("location", ""); cfg.setdefault("record", True)
     cfg.setdefault("fps", 5); cfg.setdefault("insecure", False)
     cfg.setdefault("confirmed", False)
+    # Microphone is OPT-IN, default OFF: never opened unless ticked.
+    cfg.setdefault("record_microphone", False)
+    cfg.setdefault("microphone_id", ""); cfg.setdefault("microphone_name", "")
+    cfg.setdefault("microphone_muted", False)
     return cfg
 
 def save_agent_config(cfg, path=None):
@@ -325,7 +420,8 @@ class KirraClient:
         req = urllib.request.Request(url, data=data, method="POST")
         req.add_header("Authorization", "Bearer " + self.token)
         req.add_header("Content-Type",
-                       "image/jpeg" if raw is not None else "application/json")
+                       (headers or {}).get("Content-Type",
+                           "image/jpeg" if raw is not None else "application/json"))
         for k, v in (headers or {}).items():
             req.add_header(k, v)
         try:
@@ -345,7 +441,12 @@ class KirraClient:
             "cameras": [{"device_id": device["device_id"],
                          "name": cfg.get("name") or device["name"],
                          "location": cfg.get("location", ""),
-                         "record": bool(cfg.get("record", True))}]})
+                         "record": bool(cfg.get("record", True)),
+                         "microphone": {
+                             "enabled": bool(cfg.get("record_microphone")),
+                             "muted": bool(cfg.get("microphone_muted")),
+                             "name": cfg.get("microphone_name",""),
+                             "device_id": cfg.get("microphone_id","")}}]})
     def pair(self, code, label=""):
         # Collect token: no Authorization token yet; pairing code is
         # the credential (one-time, 10 min, hashed server-side).
@@ -380,6 +481,12 @@ class KirraClient:
     def send_frame(self, device_id, jpeg):
         return self._request("/api/agent/frame", raw=jpeg,
                              headers={"X-Kirra-Device-Id": device_id})
+    def send_audio(self, device_id, pcm, seq=0):
+        return self._request("/api/agent/audio", raw=pcm, headers={
+            "X-Kirra-Device-Id": device_id,
+            "Content-Type": "audio/L16; rate=16000; channels=1",
+            "X-Kirra-Audio-Seq": str(seq),
+            "X-Kirra-Audio-Ts": str(time.time())})
 
 # ------------------------------------------------------------------ capture
 def ffmpeg_capture_cmd(device, fps=5):
@@ -429,18 +536,72 @@ class AgentRunner:
                                   cfg.get("insecure", False))
         self._stop = threading.Event(); self._paused = threading.Event()
         self._proc = None; self.thread = None
+        self._mic_proc = None; self._mic_thread = None
+        self._muted = threading.Event()
+        if cfg.get("microphone_muted"): self._muted.set()
     @property
     def paused(self):
         return self._paused.is_set() or is_paused_file(self.config_path)
     def _status_file(self, state, detail=""):
         write_status_file(self.cfg, self.device, state,
                           self.config_path, detail)
+    @property
+    def mic_live(self):
+        return bool(self.cfg.get("record_microphone")) and not self._muted.is_set() \
+            and not self.paused and not self._stop.is_set()
+    def set_muted(self, muted):
+        self.cfg["microphone_muted"]=bool(muted)
+        if muted:
+            self._muted.set(); self._kill_mic()
+            self.status("🔇 Microphone MUTED — mic is NOT recording.")
+        else:
+            self._muted.clear()
+            if self.cfg.get("record_microphone"):
+                self.status("🎙 MIC LIVE — microphone recording to KirraNVR.")
+        self._status_file("paused" if self.paused else "live")
+    def _kill_mic(self):
+        if self._mic_proc and self._mic_proc.poll() is None:
+            self._mic_proc.terminate()
+    def _mic_run(self):
+        """Stream mic PCM chunks only while opt-in ON, unmuted,
+        unpaused. Mute/pause/stop kills ffmpeg = mic closed at once."""
+        seq=0
+        while not self._stop.is_set():
+            if not self.mic_live:
+                self._kill_mic(); self._stop.wait(0.4); continue
+            mic=microphone_from_id(self.cfg.get("microphone_id",""),
+                                   self.cfg.get("microphone_name",""))
+            cmd=ffmpeg_microphone_cmd(mic) if mic else None
+            if not cmd:
+                self.status("⚠️ Record microphone is ON but no microphone "
+                            "is picked — Detect and pick one in Configure.")
+                self._stop.wait(5); continue
+            try:
+                self._mic_proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,
+                                                stderr=subprocess.DEVNULL)
+                self.status("🎙 MIC LIVE — microphone recording to KirraNVR "
+                            "(mute/pause any time).")
+                self._status_file("live")
+                while self.mic_live:
+                    chunk=self._mic_proc.stdout.read(MIC_CHUNK_BYTES)
+                    if not chunk: break
+                    seq+=1
+                    code,r=self.client.send_audio(self.device["device_id"],chunk,seq)
+                    if code in (401,403,404,409): break
+            except Exception as ex:
+                if self.mic_live:
+                    self.status(f"⚠️ Microphone problem ({ex}). Retrying…")
+            finally:
+                self._kill_mic()
+            self._stop.wait(2)
     def start(self):
         self.thread = threading.Thread(target=self._run, daemon=True)
-        self.thread.start(); return self
+        self.thread.start()
+        self._mic_thread = threading.Thread(target=self._mic_run, daemon=True)
+        self._mic_thread.start(); return self
     def pause(self):
         self._paused.set(); set_paused_file(True, self.config_path)
-        self._kill_capture(); self._status_file("paused")
+        self._kill_capture(); self._kill_mic(); self._status_file("paused")
         try:
             self.client.set_state(self.device["device_id"], "paused")
         except Exception:
@@ -454,7 +615,7 @@ class AgentRunner:
             pass
         self.status("● CAMERA LIVE — streaming to KirraNVR.")
     def stop(self):
-        self._stop.set(); self._kill_capture()
+        self._stop.set(); self._kill_capture(); self._kill_mic()
         self._status_file("stopped")
         try:
             self.client.set_state(self.device["device_id"], "stopped")
@@ -522,7 +683,9 @@ class AgentRunner:
                     raise RuntimeError("register failed")
                 self._status_file("live")
                 self.status("● CAMERA LIVE — streaming to KirraNVR. "
-                            "Pause/Stop any time for privacy.")
+                            "Pause/Stop any time for privacy."
+                            + (" 🎙 MIC LIVE." if self.mic_live else
+                               " 🔇 Microphone off/muted."))
                 backoff = 2
                 last_hb = 0; last_status = 0
                 for jpeg in self._frames():
@@ -736,7 +899,7 @@ class AgentWebUI:
         self.config_path = resolve_config_path(config_path)
         self.cfg = load_agent_config(self.config_path)
         self.runner = None
-        self.devices = []
+        self.devices = []; self.microphones = []
         self.log = _deque(maxlen=80)
         self.local_code = _secrets.token_urlsafe(24)
         self.sessions = {}   # sid -> csrf
@@ -752,6 +915,10 @@ class AgentWebUI:
             return "not-configured"
         return "stopped"
     def status_label(self):
+        if self.status()=="live" and self.runner and self.runner.mic_live:
+            return "● CAMERA LIVE · 🎙 MIC LIVE — streaming to KirraNVR"
+        if self.status()=="live" and self.cfg.get("record_microphone"):
+            return "● CAMERA LIVE · 🔇 MIC MUTED — streaming to KirraNVR"
         return {"live": "● CAMERA LIVE — streaming to KirraNVR",
                 "paused": "⏸ Paused — camera is NOT streaming (privacy)",
                 "stopped": "⏹ Stopped — camera is not streaming",
@@ -779,6 +946,14 @@ class AgentWebUI:
                 self.cfg[k] = form[k].strip()
         self.cfg["record"] = form.get("record") == "1"
         self.cfg["insecure"] = form.get("insecure") == "1"
+        if "record_microphone" in form or "microphone_id" in form:
+            self.cfg["record_microphone"] = form.get("record_microphone") == "1"
+            mid=(form.get("microphone_id") or "").strip()
+            if mid:
+                self.cfg["microphone_id"]=mid
+                mic=next((m for m in self.microphones
+                          if m["device_id"]==mid),None) or microphone_from_id(mid)
+                self.cfg["microphone_name"]=(mic or {}).get("name","")
     def act_pair(self, form):
         self._save_common(form)
         server = self.cfg.get("server", "").rstrip("/")
@@ -837,6 +1012,7 @@ class AgentWebUI:
         self._save_common(form)
         save_agent_config(self.cfg, self.config_path)
         self.devices = detect_cameras()
+        self.microphones = detect_microphones()
         if self.devices and self.cfg.get("server") and self.cfg.get("token"):
             try:
                 KirraClient(self.cfg["server"],self.cfg["token"],
@@ -845,7 +1021,10 @@ class AgentWebUI:
             except Exception:
                 pass  # pending list is best-effort; preview still works
         if self.devices:
-            return True, f"Found {len(self.devices)} camera(s) — pick one and confirm."
+            return True, (f"Found {len(self.devices)} camera(s) and "
+                          f"{len(self.microphones)} microphone(s) — pick "
+                          "a camera and confirm. Microphone stays OFF "
+                          "unless you tick Record microphone.")
         return False, ("No camera found. Check it is plugged in / not "
                        "used by another app, then Detect again.")
     def act_confirm_start(self, form):
@@ -862,6 +1041,10 @@ class AgentWebUI:
             return False, "Detect and pick a camera first."
         if not self.cfg.get("server") or not self.cfg.get("token"):
             return False, "Pair or paste a token first."
+        if self.cfg.get("record_microphone") and not self.cfg.get("microphone_id"):
+            return False, ("Record microphone is ticked but no microphone "
+                           "is picked — Detect, pick a microphone, or "
+                           "untick Record microphone (default OFF).")
         self.cfg["device_id"] = device["device_id"]
         self.cfg["confirmed"] = True
         if not self.cfg.get("name"):
@@ -888,6 +1071,19 @@ class AgentWebUI:
             self.runner.resume()
             return True, "● Resumed — streaming to KirraNVR."
         return self.act_confirm_start({**form, "confirmed": "1"})
+    def act_mute(self, form):
+        self.cfg["microphone_muted"]=True; save_agent_config(self.cfg,self.config_path)
+        if self.runner: self.runner.set_muted(True)
+        self.say("🔇 Microphone MUTED — mic is NOT recording.")
+        return True, "🔇 Microphone muted — mic is NOT recording."
+    def act_unmute(self, form):
+        if not self.cfg.get("record_microphone"):
+            return False, ("Microphone recording is OFF (default). Tick "
+                           "🎙 Record microphone, pick a mic, then Confirm.")
+        self.cfg["microphone_muted"]=False; save_agent_config(self.cfg,self.config_path)
+        if self.runner: self.runner.set_muted(False)
+        self.say("🎙 MIC LIVE — microphone recording to KirraNVR.")
+        return True, "🎙 MIC LIVE — microphone recording to KirraNVR."
     def act_stop(self, form):
         if self.runner:
             self.runner.stop(); self.runner = None
@@ -898,6 +1094,7 @@ class AgentWebUI:
               "test": self.act_test, "detect": self.act_detect,
               "confirm_start": self.act_confirm_start,
               "pause": self.act_pause, "resume": self.act_resume,
+              "mute": self.act_mute, "unmute": self.act_unmute,
               "stop": self.act_stop}.get(action)
         if not fn:
             return False, "Unknown action."
@@ -915,6 +1112,13 @@ class AgentWebUI:
             f'{e(d["name"])} <span class=muted>({e(d["kind"])})</span></label>'
             for d in self.devices) or \
             '<p class=muted>No cameras listed yet — press Detect cameras.</p>'
+        mics = "".join(
+            f'<label class=dev><input type=radio name=microphone_id '
+            f'value="{e(m["device_id"])}"'
+            f'{" checked" if m["device_id"] == cfg.get("microphone_id") else ""}> '
+            f'🎙 {e(m["name"])}</label>'
+            for m in self.microphones) or \
+            '<p class=muted>No microphones listed yet — press Detect cameras (also finds microphones).</p>'
         log = e("\n".join(self.log)) or "No activity yet."
         msg = (f'<div class="msg {"ok" if ok else "err"}">{e(message)}</div>'
                if message else "")
@@ -985,6 +1189,18 @@ the picture, then tick I confirm.</p>
 <input type=text name=location value="{e(cfg.get("location", ""))}">
 <label><input type=checkbox name=record value=1{checked(cfg.get("record", True))}>
  Record this camera in KirraNVR</label>
+<div class=card><b>🎙 Microphone (opt-in, default OFF)</b>
+<p class=muted>Privacy: the microphone is <b>never opened</b> unless you
+tick Record microphone below. When on, <b>🎙 MIC LIVE</b> shows here, in
+the tray and in KirraNVR; sound is recorded with the video (AAC) and
+can be listened to live in KirraNVR. Mute/Pause/Stop closes the mic
+instantly. Check local recording laws / tell people in the room.</p>
+{mics}
+<label><input type=checkbox name=record_microphone value=1{checked(cfg.get("record_microphone"))}>
+ <b>🎙 Record microphone</b> with this camera (default OFF)</label>
+<p class=muted>{"🎙 MIC LIVE" if (self.runner and self.runner.mic_live) else "🔇 MIC MUTED" if cfg.get("record_microphone") and cfg.get("microphone_muted") else "🔇 Microphone off"}</p>
+<button name=action value=mute class=ghost>🔇 Mute microphone</button>
+<button name=action value=unmute class=ghost>🎙 Unmute microphone</button></div>
 <label><input type=checkbox name=confirmed value=1>
  <b>I confirm</b> — add this camera to KirraNVR and start streaming</label>
 <button name=action value=confirm_start>▶ Confirm &amp; add camera</button>

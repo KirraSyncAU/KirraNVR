@@ -1,4 +1,4 @@
-# KirraNVRAgent BuildKit 0.3.4 — standalone Windows build
+# KirraNVRAgent BuildKit 0.3.5 — standalone Windows build
 
 Concept, idea and project management — **Rasel Mahmud** (founder).
 Developed by Ashi and Arizrah, KirraSyncAU team. MIT.
@@ -12,7 +12,7 @@ folders out of the kit before building.
 
 ## Build everything (one double-click)
 
-1. Unzip the whole kit, e.g. to `C:\KirraNVRAgent-BuildKit-0.3.4\`.
+1. Unzip the whole kit, e.g. to `C:\KirraNVRAgent-BuildKit-0.3.5\`.
 2. Double-click **`Build-All.cmd`** (normal window, not admin).
    Security warning → **Run** (unsigned script from your own kit).
 3. Missing dependencies install automatically via **winget**:
@@ -20,8 +20,8 @@ folders out of the kit before building.
    (WiX 7 is not used — fee EULA), FFmpeg. First run can take a few
    minutes.
 4. Outputs (verified by the scripts, size + SHA256 printed):
-   - `agent\windows-installer\Output\KirraNVRAgent-Setup-0.3.4.exe`
-   - `agent\windows-installer\Output\KirraNVRAgent-0.3.4.msi`
+   - `agent\windows-installer\Output\KirraNVRAgent-Setup-0.3.5.exe`
+   - `agent\windows-installer\Output\KirraNVRAgent-0.3.5.msi`
 
 Build directly instead: `agent\windows-installer\Build-KirraNVRAgent.cmd`.
 

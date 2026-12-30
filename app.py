@@ -25,14 +25,49 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.4"
+VERSION = "0.3.5"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
+# Windows Desktop Agent BuildKit, bundled with the app and served from
+# Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
+# ready EXE/MSI: unzip on the Windows PC, double-click Build-All.cmd and
+# it builds the EXE + MSI there. No GitHub release is published for it;
+# the raw-main URL is only a fallback for single-file (app.py-only)
+# installs that have no downloads/ folder beside them.
+AGENT_BUILDKIT = {
+ "version":"0.3.5",
+ "filename":"KirraNVRAgent-BuildKit-0.3.5.zip",
+ "size":60464,
+ "sha256":"314cb2e2b0caca8e6b45b8a6455502139719150f8b86b1c197e034c3d3a86df5",
+ "download_path":"/api/agent/buildkit/download",
+ # In the repo the zip is stored base64 (.zip.b64): the GitHub push
+ # path is UTF-8 only. A real .zip beside app.py wins when present.
+ "fallback_url":("https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/"
+                 "main/downloads/KirraNVRAgent-BuildKit-0.3.5.zip.b64"),
+}
+def agent_buildkit_bytes():
+    """Bundled BuildKit zip bytes (real .zip, else decoded .zip.b64),
+    or None for a single-file install with no downloads/ folder."""
+    for base in (ROOT, Path(__file__).resolve().parent):
+        f = base / "downloads" / AGENT_BUILDKIT["filename"]
+        if f.is_file(): return f.read_bytes()
+        b = base / "downloads" / (AGENT_BUILDKIT["filename"] + ".b64")
+        if b.is_file():
+            try: return base64.b64decode(b.read_bytes())
+            except Exception: return b""
+    return None
+def agent_buildkit_info():
+    bundled = agent_buildkit_bytes() is not None
+    return {**AGENT_BUILDKIT, "bundled": bundled,
+            "source": "bundled with this KirraNVR" if bundled else
+                      "GitHub (KirraSyncAU/KirraNVR main, downloads/)"}
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
 REC_BACKOFF = {}        # cam_id -> {next_try,delay} failed-recorder retry gate
 PREVIEWS = {}           # token -> {cam, exp} ephemeral add-camera test preview (creds server-side only)
 DESKTOP_FRAMES = {}     # cam_id -> {jpeg,ts,state} latest Desktop Agent frame (memory only)
+DESKTOP_AUDIO = {}      # cam_id -> {chunks:[(seq,ts,pcm)],ts,seq} mic PCM ring (memory only, opt-in)
+MIC_SAMPLE_RATE=16000; MIC_BYTES_PER_SEC=32000; AGENT_AUDIO_MAX=65536
 AGENT_LIVE = {}         # token_id -> {last_seen,hostname,os,agent_version,cameras}
 AGENT_FRAME_TIMES = {}  # token_id -> [timestamps] frame rate limiting
 REVEAL_ATTEMPTS = {}    # key -> [timestamps] token reveal rate limiting
@@ -1622,6 +1657,13 @@ def public_camera(cam):
                             "live" if age is not None and age<15 else
                             "stale" if age is not None else "offline")
         c["desktop_last_frame_age_s"]=round(age,1) if age is not None else None
+        au=DESKTOP_AUDIO.get(cam["id"],{})
+        c["microphone_enabled"]=bool(cam.get("microphone_enabled"))
+        c["microphone_muted"]=bool(cam.get("microphone_muted"))
+        c["microphone_name"]=cam.get("microphone_name","")
+        c["mic_live"]=bool(c["microphone_enabled"] and not c["microphone_muted"]
+                           and au.get("ts") and time.time()-au["ts"]<5
+                           and c["desktop_state"]=="live")
     c["recording"] = cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None
     c["record_health"] = record_health(cam)
     c["record_quality"] = record_quality(cam); c["quality"] = quality_info(cam)
@@ -1912,6 +1954,12 @@ def public_agent_token(rec,cfg=None):
                     "device_id":c.get("agent_device_id",""),
                     "device_name":c.get("agent_device_name",""),
                     "enabled":bool(c.get("enabled",True)),
+                    "microphone_enabled":bool(c.get("microphone_enabled")),
+                    "microphone_muted":bool(c.get("microphone_muted")),
+                    "microphone_name":c.get("microphone_name",""),
+                    "mic_live":bool(c.get("microphone_enabled") and not c.get("microphone_muted")
+                        and DESKTOP_AUDIO.get(c["id"],{}).get("ts")
+                        and time.time()-DESKTOP_AUDIO[c["id"]]["ts"]<5),
                     "state":fr.get("state") or ("live" if fr.get("ts") and time.time()-fr["ts"]<15 else "offline")})
     cams=[c["name"] for c in detail]
     pending=[dict(x) for x in rec.get("pending_cameras",[])
@@ -1978,7 +2026,8 @@ def agent_panel_info(cfg,base_url="",session=None):
             "pair_endpoint":base+"/api/agent/pair",
             "hostname":socket.gethostname(),"lan_ip":_lan_ip(),
             "port":port,"token_count":len(toks),"last_used":last_used,
-            "status":status,"reveal_mode":reveal_mode(cfg,session),
+            "status":status,"buildkit":agent_buildkit_info(),
+            "reveal_mode":reveal_mode(cfg,session),
             "warning":"Each desktop gets its own token. Pair/create a token for each computer; do not copy another desktop's token. Same PC again after delete-data/Windows reinstall: use Reconnect this PC (preferred) or reveal/reuse its existing token — camera and recordings are preserved, no duplicate. Generate NEW only if the token is compromised; it replaces only that desktop's token, other desktops are unaffected."}
 def verify_admin_reveal(cfg,session,password):
     """Re-entry check before showing a token. Own admin password, or
@@ -2557,6 +2606,10 @@ def agent_register(rec,data,client_ip=""):
                 existing["agent_device_name"]=str(dev["name"])[:80]
             if dev.get("location"):
                 existing["location"]=str(dev["location"])[:80]
+            _mic=dev.get("microphone") or {}
+            existing["microphone_enabled"]=bool(_mic.get("enabled"))
+            existing["microphone_muted"]=bool(_mic.get("muted"))
+            existing["microphone_name"]=str(_mic.get("name") or "")[:80]
             bound=list(rec.get("reconnect_bound_camera_ids") or [])
             if existing["id"] in bound:
                 bound.remove(existing["id"])
@@ -2579,6 +2632,10 @@ def agent_register(rec,data,client_ip=""):
             "retention_days":cfg.get("retention_days",14),"enabled":True})
         if err: continue
         cam["agent_token_id"]=rec["id"]
+        _mic=dev.get("microphone") or {}
+        cam["microphone_enabled"]=bool(_mic.get("enabled"))
+        cam["microphone_muted"]=bool(_mic.get("muted"))
+        cam["microphone_name"]=str(_mic.get("name") or "")[:80]
         cfg["cameras"].append(cam)
         audit_log(cfg,"agent_camera_register",{"camera_id":cam["id"],
             "camera_name":cam["name"],"token_id":rec["id"]})
@@ -2590,6 +2647,11 @@ def agent_register(rec,data,client_ip=""):
         r["cameras"]=[c["name"] for c in cfg["cameras"]
                       if c.get("agent_token_id")==r["id"]]
     save_config(cfg)
+    for _c in cfg["cameras"]:
+        _r=RECORDERS.get(_c["id"])
+        if isinstance(_r,DesktopRecorder) and _r.poll() is None and \
+                bool(getattr(_r,"audio_enabled",False)) != bool(_c.get("microphone_enabled")):
+            stop_recording(_c["id"]); start_recording(_c,cfg)
     return {"ok":True,"message":"Desktop Agent connected.","cameras":out,
             "server_version":VERSION},200
 def agent_heartbeat(rec,data,client_ip=""):
@@ -2621,6 +2683,7 @@ def agent_set_state(rec,data):
     fr["state"]=state
     if state in ("paused","stopped"):
         fr.pop("jpeg",None)   # privacy: drop the last frame immediately
+        DESKTOP_AUDIO.pop(cam["id"],None)  # and any buffered mic audio
         if cam["id"] in RECORDERS: stop_recording(cam["id"])
     return {"ok":True,"state":state},200
 def agent_ingest_frame(rec,device_id,jpeg):
@@ -2643,6 +2706,35 @@ def agent_ingest_frame(rec,device_id,jpeg):
         return {"ok":False,"error":"Camera is paused on the desktop"},409
     fr.update(jpeg=jpeg,ts=now,state="live")
     return {"ok":True,"camera_id":cam["id"]},200
+
+def agent_ingest_audio(rec,device_id,pcm,seq=0):
+    """Opt-in mic PCM (s16le 16kHz mono) from Desktop Agent. Server
+    enforces the desktop's opt-in: rejected unless microphone_enabled
+    in config, unmuted, camera enabled and not paused."""
+    if not pcm or len(pcm)>AGENT_AUDIO_MAX or len(pcm)%2:
+        return {"ok":False,"error":"Audio chunk must be s16le PCM, max 64 KB"},413
+    cfg=load_config(); cam=_agent_camera(cfg,rec,device_id)
+    if not cam: return {"ok":False,"error":"Desktop camera not registered — register first"},404
+    if not cam.get("enabled",True):
+        return {"ok":False,"error":"Camera is disabled in KirraNVR"},403
+    if not cam.get("microphone_enabled"):
+        return {"ok":False,"error":"Microphone recording is OFF for this desktop (opt-in, default OFF)"},403
+    if cam.get("microphone_muted"):
+        return {"ok":False,"error":"Microphone is muted on the desktop"},409
+    fr=DESKTOP_FRAMES.get(cam["id"],{})
+    if fr.get("state") in ("paused","stopped"):
+        return {"ok":False,"error":"Camera is paused on the desktop"},409
+    now=time.time()
+    au=DESKTOP_AUDIO.setdefault(cam["id"],{"chunks":[],"ts":0,"seq":0})
+    au["seq"]=int(seq or au["seq"]+1); au["ts"]=now
+    au["chunks"].append((au["seq"],now,pcm))
+    au["chunks"]=[c for c in au["chunks"] if now-c[1]<60][-600:]
+    return {"ok":True,"camera_id":cam["id"],"mic_live":True},200
+
+def wav_stream_header(rate=MIC_SAMPLE_RATE):
+    import struct as _s
+    return (b"RIFF"+_s.pack("<I",0x7fffffff)+b"WAVEfmt "+_s.pack("<IHHIIHH",16,1,1,rate,rate*2,2,16)
+            +b"data"+_s.pack("<I",0x7fffffff))
 
 def make_preview(url, username="", password="", sub_rtsp="", snapshot_url="", name="Camera"):
     now=time.time()
@@ -2806,11 +2898,28 @@ def _rec_fail(cam, error):
     h["restarts"] = h.get("restarts",0)+1
     return {"ok":False,"error":error}
 
-def desktop_record_cmd(ffmpeg,out,fps=5):
+def desktop_record_cmd(ffmpeg,out,fps=5,audio=False,audio_fd=3):
     """MJPEG frames piped from the Desktop Agent frame buffer into the
-    same 10-minute MP4 segment machinery as RTSP cameras."""
-    return [ffmpeg,"-hide_banner","-loglevel","error","-f","image2pipe",
-        "-framerate",str(fps),"-i","-","-an","-vf","scale='min(1280,iw)':-2,format=yuv420p",
+    same 10-minute MP4 segment machinery as RTSP cameras. With opt-in
+    microphone: PCM pipe -> AAC 64k synced (silence-filled on gaps)."""
+    cmd=[ffmpeg,"-hide_banner","-loglevel","error","-f","image2pipe",
+        "-c:v","mjpeg","-framerate",str(fps),"-i","-"]
+    if audio:
+        cmd+=["-f","s16le","-ar",str(MIC_SAMPLE_RATE),"-ac","1",
+              "-i",f"pipe:{audio_fd}",
+              "-filter_complex",
+              "[0:v]scale='min(1280,iw)':-2,format=yuv420p[v];"
+              "[1:a]aresample=async=1:first_pts=0[a]",
+              "-map","[v]","-map","[a]",
+              "-c:a","aac","-b:a","64k","-ar","16000"]
+        return cmd+[
+        "-c:v","libx264","-preset","veryfast","-crf","26","-maxrate","1500k",
+        "-bufsize","3000k","-g",str(fps*10),
+        "-f","segment","-segment_time","600","-segment_format","mp4",
+        "-segment_format_options","movflags=+frag_keyframe+empty_moov+default_base_moof",
+        "-reset_timestamps","1","-strftime","1",str(out/"%Y-%m-%d_%H-%M-%S.mp4")]
+    cmd+=["-an"]
+    return cmd+["-vf","scale='min(1280,iw)':-2,format=yuv420p",
         "-c:v","libx264","-preset","veryfast","-crf","26","-maxrate","1500k",
         "-bufsize","3000k","-g",str(fps*10),
         "-f","segment","-segment_time","600","-segment_format","mp4",
@@ -2824,10 +2933,37 @@ def _desktop_frame_for_recording(cam_id,now=None):
 class DesktopRecorder:
     """Feeds latest agent frames to ffmpeg at a steady fps. Paused/stale
     frames are never written; privacy pause stops feeding at once."""
-    def __init__(self,cam,proc,fps=5):
+    def __init__(self,cam,proc,fps=5,audio_fd=None):
         self.cam=cam; self.proc=proc; self.fps=fps; self._stop=False
+        self.audio_enabled=audio_fd is not None; self.audio_fd=audio_fd
         self.thread=threading.Thread(target=self._feed,daemon=True)
-    def start(self): self.thread.start(); return self
+        self.audio_thread=threading.Thread(target=self._feed_audio,daemon=True)
+    def start(self):
+        self.thread.start()
+        if self.audio_enabled: self.audio_thread.start()
+        return self
+    def _feed_audio(self):
+        """Write mic PCM in arrival order; silence-fill gaps/mute so
+        AAC stays in sync with video. Starts at recorder start."""
+        start=time.time(); written=0; last_seq=0
+        # skip audio buffered before this recorder started
+        au=DESKTOP_AUDIO.get(self.cam["id"],{})
+        last_seq=au.get("seq",0)
+        fd=self.audio_fd
+        try:
+            while not self._stop and self.proc.poll() is None:
+                au=DESKTOP_AUDIO.get(self.cam["id"],{})
+                fresh=[c for c in au.get("chunks",[]) if c[0]>last_seq]
+                for seq,ts,pcm in fresh:
+                    if self._stop: break
+                    os.write(fd,pcm); written+=len(pcm); last_seq=seq
+                expect=int((time.time()-start)*MIC_BYTES_PER_SEC)//2*2
+                if not self._stop and expect-written>9600:  # >0.3s: silence
+                    fill=min(expect-written,32000)
+                    os.write(fd,b"\x00"*fill); written+=fill
+                time.sleep(0.05)
+        except (OSError,TypeError):
+            pass
     def poll(self): return self.proc.poll()
     def _feed(self):
         interval=1.0/self.fps
@@ -2843,6 +2979,10 @@ class DesktopRecorder:
         try:
             if self.proc.stdin: self.proc.stdin.close()
         except OSError: pass
+        if self.audio_fd is not None:
+            try: os.close(self.audio_fd)
+            except OSError: pass
+            self.audio_fd=None
         if self.proc.poll() is None: self.proc.terminate()
     def wait(self,timeout=None): return self.proc.wait(timeout=timeout)
     def kill(self):
@@ -2866,13 +3006,18 @@ def start_recording(cam, cfg=None, force=False):
             return _rec_fail(cam,"ffmpeg on this NAS has no libx264 encoder for Desktop Agent recording")
         log_path=out/".ffmpeg.log"
         logf=open(log_path,"ab")
-        proc=subprocess.Popen(desktop_record_cmd(ffmpeg,out),
-                              stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=logf)
-        RECORDERS[cam["id"]]=DesktopRecorder(cam,proc).start()
+        _audio=bool(cam.get("microphone_enabled"))
+        _r=_w=None
+        if _audio: _r,_w=os.pipe()
+        proc=subprocess.Popen(desktop_record_cmd(ffmpeg,out,audio=_audio,audio_fd=_r or 3),
+                              stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=logf,
+                              pass_fds=(_r,) if _audio else ())
+        if _audio: os.close(_r)
+        RECORDERS[cam["id"]]=DesktopRecorder(cam,proc,audio_fd=_w).start()
         REC_BACKOFF.pop(cam["id"],None)
         REC_HEALTH[cam["id"]]={"state":"recording","since":time.time(),"last_error":"",
             "restarts":REC_HEALTH.get(cam["id"],{}).get("restarts",0),
-            "quality":"desktop","codec":"desktop webcam H.264 (agent frames)"}
+            "quality":"desktop","codec":"desktop webcam H.264 (agent frames)"+(" + 🎙 AAC microphone" if cam.get("microphone_enabled") else "")}
         return {"ok":True,"message":f"Recording {cam['name']} to {out} (Desktop Agent frames)"}
     url = _cam_rtsp(cam, cam["main_rtsp"])
     vcodec, acodec, err = probe_codecs(url)
@@ -3273,7 +3418,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .badge.src-sso{background:#1e3a5f;border-color:#2f5b8f}.badge.src-app{background:#1e4d33;border-color:#2f7d52}.badge.src-pam{background:#5a4a1e;border-color:#8f752f}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.4</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.5</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -3349,9 +3494,32 @@ Windows/Mac/Linux computer and its webcam (or any connected camera) becomes a Ki
 live view, snapshot and recording to your NAS. Nothing streams until you <b>confirm on that
 desktop</b>, and Pause/Stop there stops it instantly (privacy). Tokens are generated here in
 KirraNVR (KirraNAS does not mint them) and stored encrypted; revoke any time.
-Agent download/build instructions: <b>agent/README.md</b> in the KirraNVR repo
-(Windows EXE/MSI built by Rasel for releases). Configure the agent in its browser page:
+Configure the agent in its browser page:
 <b>http://127.0.0.1:8771/</b> on that desktop (tray → Configure opens it).</p>
+<div class=card style="margin:8px 0"><b>⬇️ Download Windows agent (BuildKit 0.3.5)</b>
+<p class=muted>Get the agent for a Windows PC straight from this KirraNVR — no
+GitHub trip needed. This download is the <b>BuildKit zip, not a ready-made
+EXE/MSI</b>: unzip it on that Windows computer and double-click
+<b>Build-All.cmd</b> — it installs what it needs (Python, Inno Setup, WiX,
+FFmpeg via winget) and builds the <b>Setup EXE and MSI</b> there; then run
+either installer. Upgrading keeps the saved config/token (no re-pair).</p>
+<div class=row><a href="/api/agent/buildkit/download" download><button>⬇️ Download Windows agent — KirraNVRAgent-BuildKit-0.3.5.zip</button></a>
+<span class=muted>Version <b>0.3.5</b> · 60,464 bytes (~57 KB) · <span id=agentBuildkitSource>bundled with this KirraNVR</span></span></div>
+<div class=row><label>SHA256</label><input id=agentBuildkitSha readonly size=66
+value="314cb2e2b0caca8e6b45b8a6455502139719150f8b86b1c197e034c3d3a86df5">
+<button class=ghost onclick=copyTextEl('agentBuildkitSha','SHA256 copied')>📋 Copy</button></div>
+<p class=muted>Check it on Windows (PowerShell):
+<code>Get-FileHash .\KirraNVRAgent-BuildKit-0.3.5.zip -Algorithm SHA256</code>
+— it must match the SHA256 above before you build.</p>
+<p class=muted><b>Steps:</b> 1) Download + unzip on the Windows PC.
+2) Double-click <b>Build-All.cmd</b> and let it build the EXE/MSI.
+3) Run the Setup EXE (or MSI), keep the tray/agent ticks.
+4) Tray → <b>Configure</b> opens <b>http://127.0.0.1:8771/</b> on that PC.
+5) Below, press <b>🔗 Pair new desktop</b> and type the one-time code in the
+agent page (it collects its token automatically) — or Create token and paste it.
+6) In the agent page: <b>Detect cameras</b>, pick the webcam, check the
+<b>live preview</b>, then Confirm — approve it here if it shows as pending,
+and it appears in Live view. Pause/Stop on that PC stops streaming instantly.</p></div>
 <div class=card style="margin:8px 0"><b>🔑 Agent connection</b>
 <div class=row><label>Agent URL</label><input id=agentUrl readonly size=42>
 <button class=ghost onclick=copyTextEl('agentUrl','Agent URL copied')>📋 Copy</button></div>
@@ -3514,7 +3682,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.4</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.5</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3526,9 +3694,10 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.4</b></p>
+<p><b>What's new in 0.3.5</b></p>
 <ul class=muted>
-<li>🛠️ Desktop Agent BuildKit 0.3.4 — Inno installer compile fix (upgrade/token preserved)</li>
+<li>⬇️ Download Windows agent in Sources → 💻 Desktop Agents — BuildKit 0.3.5 zip bundled in KirraNVR (version + SHA256 shown; Build-All.cmd builds the EXE/MSI)</li>
+<li>🛠️ Desktop Agent BuildKit 0.3.5 — Inno installer compile fix (upgrade/token preserved)</li>
 <li>📡 Sources menu — Other NVRs + 💻 Desktop Agents in one place; desktop cameras stay normal in Live/Playback with 💻 badge</li>
 <li>⬆️ Desktop Agent installer detects installed version and upgrades in place (config/token kept, no re-pair)</li>
 <li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
@@ -3543,7 +3712,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.4</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.5</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -3595,7 +3764,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.4',appBuild='';
+let appVersion='0.3.5',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -3706,7 +3875,9 @@ function renderLive(){
   return `<div class="card cam" draggable=true data-id="${c.id}">
   <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${c.source_nvr?'🗄️ '+esc(c.nvr_name)+' · ':''}${esc(c.brand)}${c.location?' · 📍 '+esc(c.location):''} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span>
   ${c.enabled===false?'<span class="badge off">⏸ Disabled</span>':''}
-  ${c.source_type=='desktop_agent'?`<span class="badge ${c.desktop_state=='live'?'live':c.desktop_state=='paused'?'pause':'off'}">💻 Desktop Agent · ${esc(c.desktop_state||'offline')}</span>`:''}</div>
+  ${c.source_type=='desktop_agent'?`<span class="badge ${c.desktop_state=='live'?'live':c.desktop_state=='paused'?'pause':'off'}">💻 Desktop Agent · ${esc(c.desktop_state||'offline')}</span>`:''}
+  ${c.microphone_enabled?`<span class="badge ${c.mic_live?'live':'pause'}">${c.mic_live?'🎙 MIC LIVE':c.microphone_muted?'🔇 MIC MUTED':'🎙 Mic on (waiting)'}${c.microphone_name?' · '+esc(c.microphone_name):''}</span>`:''}</div>
+  ${c.microphone_enabled?`<div class=row><span class=muted>🎙 Live listen (microphone opt-in on that desktop):</span><audio controls preload=none src="/api/cameras/${c.id}/audio.wav"></audio></div>`:''}
   <div class=muted>${identLine(c)}</div><div class=muted id=cammsg-${c.id}></div>
   ${c.record_health&&c.record_health.state=='error'?`<div class=health-err>⚠️ Recording problem: ${esc(c.record_health.last_error)}${c.record_health.retry_in_s?' (retrying automatically)':''}</div>`:''}
   <div class=preview><img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt=""
@@ -4073,6 +4244,8 @@ function copyTextEl(id,msg){const el=document.getElementById(id);
  .catch(()=>toast('Select the text and copy manually','info'));}
 function renderAgentPanel(){const p=agentPanel||{};
  const url=document.getElementById('agentUrl');if(url)url.value=p.agent_url||location.origin;
+ const bk=document.getElementById('agentBuildkitSource');
+ if(bk&&p.buildkit)bk.textContent=p.buildkit.source||bk.textContent;
  const d=document.getElementById('agentPanelDetails');if(!d)return;
  const rows=[['Hostname',p.hostname],['LAN IP',p.lan_ip],['Port',p.port],
   ['Agent endpoint',p.agent_endpoint],['Tokens',p.token_count],
@@ -4449,6 +4622,45 @@ class Handler(BaseHTTPRequestHandler):
                 "agent_panel":agent_panel_info(cfg,public_base(self.headers),self.session()) if _admin else {},
                 "audit":(cfg.get("audit") or [])[-30:] if _admin else [],
                 "version":VERSION,"build":BUILD,"demo":DEMO})
+        if path == AGENT_BUILDKIT["download_path"]:
+            # Admin only, like the token panel it sits in. Serve the
+            # bundled zip (hash verified first — never serve a tampered
+            # or truncated copy); single-file installs without
+            # downloads/ fall back to the same file on GitHub main.
+            if not can(self.session(),"admin"):
+                return self.send_json({"ok":False,"error":"Admin only."},403)
+            body = agent_buildkit_bytes()
+            if body is None:
+                # Single-file install: fetch the same kit (base64) from
+                # GitHub main, decode + hash-verify below, then serve.
+                try:
+                    with urllib.request.urlopen(
+                            AGENT_BUILDKIT["fallback_url"],timeout=20) as r:
+                        body = base64.b64decode(r.read())
+                except Exception:
+                    return self.send_json({"ok":False,"error":
+                        "BuildKit zip is not bundled with this install and "
+                        "could not be fetched from GitHub — check this "
+                        "NAS internet connection, or update KirraNVR."},502)
+            digest = hashlib.sha256(body).hexdigest()
+            if digest != AGENT_BUILDKIT["sha256"] or len(body) != AGENT_BUILDKIT["size"]:
+                return self.send_json({"ok":False,"error":
+                    "Bundled BuildKit zip does not match its published "
+                    "SHA256 — not serving it. Reinstall/update KirraNVR, "
+                    "or download downloads/"+AGENT_BUILDKIT["filename"]+
+                    " from github.com/KirraSyncAU/KirraNVR."},500)
+            audit_log(cfg,"agent_buildkit_download",
+                      {"version":AGENT_BUILDKIT["version"],
+                       "username":self.session().get("username","")})
+            save_config(cfg)
+            self.send_response(200)
+            self.send_header("Content-Type","application/zip")
+            self.send_header("Content-Disposition",
+                'attachment; filename="'+AGENT_BUILDKIT["filename"]+'"')
+            self.send_header("Content-Length",str(len(body)))
+            self.send_header("X-Checksum-SHA256",digest)
+            self.send_header("Cache-Control","no-store")
+            self.end_headers(); self.wfile.write(body); return
         if path == "/api/browse":
             if not can(self.session(),"admin"):
                 return self.send_json({"ok":False,"error":"Admin only."},403)
@@ -4490,6 +4702,27 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length",str(len(body))); self.end_headers()
                 self.wfile.write(body); return
             return self.live_mjpeg(cam)
+        m = re.match(r"/api/cameras/([\w-]+)/audio\.wav$", path)
+        if m:
+            cam = next((c for c in cfg["cameras"] if c["id"]==m.group(1)), None)
+            if not cam: return self.send_json({"error":"camera not found"},404)
+            if not cam.get("microphone_enabled"):
+                return self.send_json({"error":"Microphone recording is OFF for this desktop (opt-in, default OFF)"},403)
+            self.send_response(200)
+            self.send_header("Content-Type","audio/wav")
+            self.send_header("Cache-Control","no-store"); self.end_headers()
+            try:
+                self.wfile.write(wav_stream_header()); self.wfile.flush()
+                last=DESKTOP_AUDIO.get(cam["id"],{}).get("seq",0)
+                for _ in range(1200):  # ~2 min; browser reopens
+                    au=DESKTOP_AUDIO.get(cam["id"],{})
+                    fresh=[c for c in au.get("chunks",[]) if c[0]>last]
+                    for seq,ts,pcm in fresh:
+                        self.wfile.write(pcm); last=seq
+                    if fresh: self.wfile.flush()
+                    time.sleep(0.1)
+            except (BrokenPipeError,ConnectionResetError): pass
+            return
         m = re.match(r"/api/cameras/([\w-]+)/(snapshot|live)$", path)
         if m:
             cam = next((c for c in cfg["cameras"] if c["id"]==m.group(1)), None)
@@ -4601,6 +4834,12 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/agent/"):
             rec=self._agent_auth()
             if not rec: return self.send_json({"ok":False,"error":"Invalid or revoked Desktop Agent token"},401)
+            if path=="/api/agent/audio":
+                device_id=(self.headers.get("X-Kirra-Device-Id") or "")
+                try: seq=int(self.headers.get("X-Kirra-Audio-Seq") or 0)
+                except ValueError: seq=0
+                result,code=agent_ingest_audio(rec,device_id,raw,seq)
+                return self.send_json(result,code)
             if path=="/api/agent/frame":
                 device_id=(self.headers.get("X-Kirra-Device-Id") or
                            parse_qs(urlparse(self.path).query).get("device_id",[""])[0])
