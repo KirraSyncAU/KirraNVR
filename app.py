@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.3"
+VERSION = "0.3.4"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
@@ -3273,7 +3273,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .badge.src-sso{background:#1e3a5f;border-color:#2f5b8f}.badge.src-app{background:#1e4d33;border-color:#2f7d52}.badge.src-pam{background:#5a4a1e;border-color:#8f752f}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.3</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.4</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -3514,7 +3514,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.3</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.4</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3526,8 +3526,9 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.3</b></p>
+<p><b>What's new in 0.3.4</b></p>
 <ul class=muted>
+<li>🛠️ Desktop Agent BuildKit 0.3.4 — Inno installer compile fix (upgrade/token preserved)</li>
 <li>📡 Sources menu — Other NVRs + 💻 Desktop Agents in one place; desktop cameras stay normal in Live/Playback with 💻 badge</li>
 <li>⬆️ Desktop Agent installer detects installed version and upgrades in place (config/token kept, no re-pair)</li>
 <li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
@@ -3542,7 +3543,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.3</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.4</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -3594,7 +3595,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.3',appBuild='';
+let appVersion='0.3.4',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));

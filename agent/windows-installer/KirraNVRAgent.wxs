@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- KirraNVR Desktop Agent - WiX v5 MSI definition
-     Build:  wix build KirraNVRAgent.wxs -ext WixToolset.UI.wixext -o Output\KirraNVRAgent-0.3.3.msi
-     Silent: msiexec /i KirraNVRAgent-0.3.3.msi /qn SERVER=https://nas:8448 TOKEN=token-here
-     Uninstall: msiexec /x KirraNVRAgent-0.3.3.msi /qn (keeps config; add KIRRA_DELETE_DATA=1 to delete)
+     Build:  wix build KirraNVRAgent.wxs -ext WixToolset.UI.wixext -o Output\KirraNVRAgent-0.3.4.msi
+     Silent: msiexec /i KirraNVRAgent-0.3.4.msi /qn SERVER=https://nas:8448 TOKEN=token-here
+     Uninstall: msiexec /x KirraNVRAgent-0.3.4.msi /qn (keeps config; add KIRRA_DELETE_DATA=1 to delete)
      Outbound only to KirraNVR (LAN/Tailscale): no inbound firewall rule,
      no port forwarding. Camera streams only after desktop confirmation.
      Group Policy / Intune / SCCM friendly. Unsigned unless signed. -->
 <?ifndef BundleFfmpeg?><?define BundleFfmpeg=0?><?endif?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="KirraNVR Agent" Manufacturer="KirraSync AU" Version="0.3.3"
+  <Package Name="KirraNVR Agent" Manufacturer="KirraSync AU" Version="0.3.4"
            UpgradeCode="8b1d266f-983f-5503-af02-e1e77f9e3b81" Scope="perMachine">
     <!-- Stable UpgradeCode above: detects installed agent, major-upgrades
          in place (no duplicate Programs entry), same-version run shows

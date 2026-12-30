@@ -1,5 +1,7 @@
 # Changelog
 ## Unreleased
+## 0.3.4 — Inno installer compile fix (30 Dec 2026)
+- 🛠️ **BuildKit EXE build fixed:** Inno Pascal comment `{ Inno uninstall key is {AppId}_is1 ... }` ended at the inner brace, leaving `_is1` as code — ISCC aborted `Unknown identifier '_is1'` (line 174). Comment rewritten, whole `.iss` audited, regression test + BuildKit guard added. Upgrade detection, stable AppId and ProgramData config/token preservation unchanged. Rebuild with BuildKit 0.3.4.
 ## 0.3.3 — Sources menu + agent upgrade detection (30 Dec 2026)
 - 📡 **Sources** menu (Rasel): Other NVRs tab renamed Sources with 🗄️ Other NVRs + 💻 Desktop Agents sections (scan/search, hostname/IP/agent ID/camera, pending/paired, preview, approve/add, pair/reconnect token panel). `#desktop-agent` deep link lands on Sources → Desktop Agents; Settings keeps a Desktop Agents shortcut. Desktop cameras remain normal Live/Playback cameras with 💻 Desktop badge.
 - ⬆️ **Desktop Agent installer upgrade detection:** EXE (Inno, stable AppId) detects installed version and offers Upgrade/Repair/Uninstall, blocks downgrade; MSI (WiX, stable UpgradeCode, MajorUpgrade) upgrades in place / maintenance repair-remove, blocks downgrade. Agent/tray/task stopped cleanly, `C:\ProgramData\KirraNVRAgent` config/token/camera/pause/logs preserved (no re-pair), tray/agent restarted, no duplicate Programs entry. Silent upgrade: EXE `/VERYSILENT`, MSI `msiexec /i ... /qn`; uninstall keeps data by default (`/DELETEDATA=1` / `KIRRA_DELETE_DATA=1` deletes).

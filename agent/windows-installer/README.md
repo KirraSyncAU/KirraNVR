@@ -11,15 +11,15 @@ Copyright contact: KirraSyncAU@gmail.com · MIT licence.
 
 ## Build (one double-click)
 
-Unzip `KirraNVRAgent-BuildKit-0.3.3.zip` anywhere and double-click
+Unzip `KirraNVRAgent-BuildKit-0.3.4.zip` anywhere and double-click
 **`Build-All.cmd`**, or in this folder double-click
 **`Build-KirraNVRAgent.cmd`**. Missing dependencies install
 automatically via **winget**: Python 3.12, Inno Setup 6, .NET SDK 8,
 WiX 5.0.2 pinned (never WiX 7 — fee EULA), FFmpeg. Outputs, verified
 with size + SHA256 printed:
 
-- `Output\KirraNVRAgent-Setup-0.3.3.exe` — Inno Setup wizard
-- `Output\KirraNVRAgent-0.3.3.msi` — WiX, Group Policy/Intune friendly
+- `Output\KirraNVRAgent-Setup-0.3.4.exe` — Inno Setup wizard
+- `Output\KirraNVRAgent-0.3.4.msi` — WiX, Group Policy/Intune friendly
 
 See `README-BUILD-WINDOWS.md` for the full build + test steps.
 

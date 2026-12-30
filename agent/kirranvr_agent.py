@@ -28,7 +28,7 @@ import argparse, json, os, platform, re, shutil, socket, ssl, subprocess
 import sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
-AGENT_VERSION = "0.3.3"
+AGENT_VERSION = "0.3.4"
 CONFIG_NAME = "kirranvr-agent.json"
 PAUSE_NAME = "kirranvr-agent-paused.json"
 STATUS_NAME = "kirranvr-agent-status.json"

@@ -5,7 +5,7 @@
 # Same structure/guards as Ashi's KirraBackup/KirraWatch kits.
 set -euo pipefail
 cd "$(dirname "$0")"   # agent/
-VER="${1:-0.3.3}"
+VER="${1:-0.3.4}"
 OUT="${2:-$HOME/workspace/your_files/kirranvr/KirraNVRAgent-BuildKit-$VER.zip}"
 STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 ROOT="$STAGE/KirraNVRAgent-BuildKit-$VER"; mkdir -p "$ROOT/agent"
@@ -74,6 +74,27 @@ PY
 ISS="$ROOT/agent/windows-installer/KirraNVRAgent.iss"
 grep -q 'if not IsUninstaller' "$ISS" || { echo "UNGUARDED UninstallSilent: $ISS" >&2; exit 1; }
 grep -q 'PrepareToInstall' "$ISS" || { echo "NO PrepareToInstall: $ISS" >&2; exit 1; }
+# Inno guard: no nested brace inside a { } Pascal comment (0.3.3 _is1 abort)
+python3 - "$ISS" <<'PYEOF'
+import sys
+code=open(sys.argv[1]).read().split("[Code]",1)[1]; i=0
+while i < len(code):
+    if code[i]=="'":
+        i+=1
+        while i < len(code):
+            if code[i]=="'":
+                if i+1 < len(code) and code[i+1]=="'": i+=2; continue
+                break
+            i+=1
+    elif code.startswith("(*",i):
+        i=code.index("*)",i)+2; continue
+    elif code[i]=="{":
+        j=code.index("}",i)
+        assert "{" not in code[i+1:j], "nested brace in Inno comment: "+code[i:j+1]
+        i=j
+    i+=1
+print("iss comment OK:", sys.argv[1])
+PYEOF
 # ProgramData config + visible tray guard (28 Dec Permission denied / no tray)
 grep -q 'ProgramData' "$ROOT/agent/kirranvr_agent.py" || { echo "agent config not ProgramData" >&2; exit 1; }
 grep -q 'commonappdata' "$ISS" || { echo "installer data not ProgramData" >&2; exit 1; }

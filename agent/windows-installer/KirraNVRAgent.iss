@@ -1,10 +1,10 @@
 ; KirraNVR Desktop Agent - Inno Setup script (EXE installer)
 ; Build: ISCC.exe KirraNVRAgent.iss   (after PyInstaller, dist\*.exe)
-; Silent: KirraNVRAgent-Setup-0.3.3.exe /VERYSILENT /SERVER=https://nas:8448 /TOKEN=<token>
+; Silent: KirraNVRAgent-Setup-0.3.4.exe /VERYSILENT /SERVER=https://nas:8448 /TOKEN=<token>
 ; Outbound only to KirraNVR (LAN/Tailscale) - no inbound firewall rule,
 ; no port forwarding. Camera streams only after desktop confirmation.
 #define MyAppName "KirraNVR Agent"
-#define MyAppVersion "0.3.3"
+#define MyAppVersion "0.3.4"
 #define MyAppPublisher "KirraSync AU"
 
 [Setup]
@@ -171,7 +171,10 @@ end;
 function DetectInstalled: Boolean;
 var Key: String;
 begin
-  { Inno uninstall key is {AppId}_is1 under HKLM (per-machine) or HKCU. }
+  (* Inno uninstall key is AppId + '_is1' under HKLM (per-machine) or HKCU.
+     NOTE: never put a brace inside a brace comment - Inno Pascal Script
+     ends the comment at the first closing brace, leaving '_is1' as code
+     (Unknown identifier '_is1', BuildKit 0.3.3 compile abort). *)
   Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
     '{8B1D266F-983F-5503-AF02-E1E77F9E3B81}_is1';
   Result := RegQueryStringValue(HKLM, Key, 'DisplayVersion', InstalledVersion);

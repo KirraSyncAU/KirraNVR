@@ -20,7 +20,7 @@
 #   -SkipDependencies   do not install anything, use what is already present
 # Signing (optional): set $env:KIRRA_SIGN_CERT = path to .pfx,
 #   $env:KIRRA_SIGN_PASS = password, or use Azure Trusted Signing.
-param([switch]$SkipDependencies, [string]$Version = "0.3.3")
+param([switch]$SkipDependencies, [string]$Version = "0.3.4")
 $ErrorActionPreference = "Stop"; Set-Location $PSScriptRoot
 # Native tools (python/pip/wix/iscc) report via exit codes we check
 # ourselves; do not let pwsh turn their stderr into terminating errors.

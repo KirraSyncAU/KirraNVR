@@ -13,8 +13,8 @@ class SourcesTests(unittest.TestCase):
     def test_desktop_badge_live(self):
         self.assertIn("💻 Desktop Agent ·", app.PAGE)
     def test_version_consistent(self):
-        self.assertEqual(app.VERSION, "0.3.3")
-        self.assertEqual((ROOT/"VERSION").read_text().strip(), "0.3.3")
+        self.assertEqual(app.VERSION, "0.3.4")
+        self.assertEqual((ROOT/"VERSION").read_text().strip(), "0.3.4")
 class InstallerUpgradeTests(unittest.TestCase):
     def test_inno_upgrade_detection(self):
         iss = (ROOT/"agent/windows-installer/KirraNVRAgent.iss").read_text()
@@ -25,6 +25,30 @@ class InstallerUpgradeTests(unittest.TestCase):
                       "{commonappdata}\\KirraNVRAgent","PrepareToInstall",
                       "DeleteData","/VERYSILENT"):
             self.assertIn(token, iss)
+    def test_inno_no_nested_brace_comment(self):
+        # Regression: "{ Inno key is {AppId}_is1 ... }" ended the Pascal
+        # comment at the inner brace, leaving _is1 as code ->
+        # ISCC "Unknown identifier '_is1'" line 174 (BuildKit 0.3.3).
+        iss = (ROOT/"agent/windows-installer/KirraNVRAgent.iss").read_text()
+        code = iss.split("[Code]",1)[1]
+        i=0
+        while i < len(code):
+            if code[i]=="'":  # skip string literal ('' = escaped quote)
+                i+=1
+                while i < len(code):
+                    if code[i]=="'":
+                        if i+1 < len(code) and code[i+1]=="'": i+=2; continue
+                        break
+                    i+=1
+            elif code.startswith("(*",i):
+                j=code.index("*)",i); i=j+2; continue
+            elif code[i]=="{":
+                j=code.index("}",i)
+                self.assertNotIn("{", code[i+1:j],
+                    "nested brace in Inno Pascal comment: "+code[i:j+1])
+                i=j
+            i+=1
+        self.assertIn("'_is1'", iss)  # registry suffix still present as string
     def test_wxs_major_upgrade(self):
         p = ROOT/"agent/windows-installer/KirraNVRAgent.wxs"
         t = p.read_text(); ET.parse(p)
