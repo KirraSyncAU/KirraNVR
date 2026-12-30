@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.11"
+VERSION = "0.3.12"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 # Windows Desktop Agent BuildKit, bundled with the app and served from
 # Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
@@ -3703,12 +3703,14 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .treechildren{margin-left:16px;display:flex;flex-direction:column;gap:5px;margin-top:5px}
 .cloudRight{background:#1d1438;border:1px solid #4a3a7d;border-radius:12px;padding:14px;min-width:0}
 .cloudRight input,.cloudRight select{width:calc(100% - 26px);box-sizing:border-box}
+#remotefields>span{display:flex!important;width:calc(100% - 8px);margin:4px;box-sizing:border-box}
+#remotefields>span input{flex:1;width:auto!important;margin:0;box-sizing:border-box}
 .cloudRight .pathrow{display:grid;grid-template-columns:1fr 240px;gap:8px}
 .cloudRight .pathrow input,.cloudRight .pathrow select{width:100%}
 @media(max-width:820px){.cloudWrap{grid-template-columns:1fr}.cloudRight .pathrow{grid-template-columns:1fr}}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.11</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.12</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -4031,7 +4033,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.11</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.12</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -4043,7 +4045,7 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.11</b></p><ul>
+<p><b>What's new in 0.3.12</b></p><ul>
 <li>🖥️ <b>System tab:</b> host/version/uptime, CPU/memory/disk graphs, camera/recorder status and warnings in one place.</li>
 <li>📁 <b>Recording destination picker:</b> local folder, mounted network share or rclone mount — Test before switching; old recordings are preserved and stay playable.</li>
 <li>☁️ <b>Cloud &amp; Shares:</b> KirraBackup-style rclone GUI — left Connected Remotes panel, type form, Test/Add, Browse/Configure recording destination, mount or background sync with local cache fallback. Credentials in rclone config (0600, masked).</li></ul>
@@ -4067,7 +4069,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.11</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.12</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d,timeoutMs){const ctl=timeoutMs?new AbortController():null;const t=ctl?setTimeout(()=>ctl.abort(),timeoutMs):null;try{const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined,signal:ctl?ctl.signal:undefined});return await r.json()}finally{if(t)clearTimeout(t)}}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -4119,7 +4121,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.11',appBuild='';
+let appVersion='0.3.12',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));

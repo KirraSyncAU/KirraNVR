@@ -73,7 +73,7 @@ class RcloneCloudGuiTests(unittest.TestCase):
                        "deleteRemote", "testRemoteForm", "addRemote",
                        "KirraBackup &amp; Sync"):
             self.assertIn(needle, html, needle)
-        self.assertEqual(app.VERSION, "0.3.11")
+        self.assertEqual(app.VERSION, "0.3.12")
 
     def test_test_before_save_uses_temp_remote_and_obscures(self):
         r = app.rclone_remote_test_form(self.cfg, {
@@ -146,6 +146,11 @@ class RcloneCloudGuiTests(unittest.TestCase):
                     "rclone_remote_delete", "rclone_remote_browse",
                     "rclone_use_destination"):
             self.assertIn(act, src, act)
+
+    def test_password_field_full_width_eye_inside(self):
+        src = Path(app.__file__).read_text()
+        self.assertIn("#remotefields>span{display:flex!important;width:calc(100% - 8px)", src)
+        self.assertIn("#remotefields>span input{flex:1;width:auto!important", src)
 
 if __name__ == "__main__":
     unittest.main()
