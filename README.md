@@ -121,6 +121,18 @@ automatically (identity, role and per-app ACL; ACL-deny is refused) and appears 
 **KirraNAS-managed** — manage that password/role/access in KirraNAS. Own users keep working
 when SSO is not used.
 
+**Password health** (same standard as every Kirra app): wherever a KirraNVR
+password is set/changed — setup wizard create admin, Settings → Users create
+and reset password — a live local strength meter (bar + Weak/Fair/Strong/
+Excellent + score, length/mix/common/username/repeat-sequence issues),
+Essential Eight tips (14+ passphrase, unique/never reuse, MFA/passkey,
+password manager, never share), confirm-match and show/hide eye apply. Very
+weak passwords are blocked in the browser and on the server with a plain
+reason (under 8, common incl. leet/trailing variants, same as the username,
+all the same character, Weak overall); Fair is warned but allowed. Checking
+is local only — never sent anywhere, logged, or stored in plain text. Login,
+token-reveal and camera password fields get no meter.
+
 ## Installation
 
 Same pattern as every Kirra app — pick how you run it, then the

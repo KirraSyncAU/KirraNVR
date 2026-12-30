@@ -1095,6 +1095,245 @@ def hash_password(pw, salt=None):
 def check_password(pw, rec):
     try: return hmac.compare_digest(hash_password(pw,rec["salt"])["hash"],rec["hash"])
     except Exception: return False
+# --- Password health (Rasel, 30 Dec 2026; SOP: docs/MENU-NAVIGATION-SOP.md) ---
+# Wherever a password is SET or CHANGED (setup wizard create admin,
+# Settings -> Users create/reset password) the same
+# rules apply: live local strength meter in the browser, very weak
+# passwords blocked client + server with a plain reason, Fair warned but
+# allowed. Checking is LOCAL ONLY: the password is never sent anywhere
+# for checking, never logged and never stored in plaintext.
+COMMON_PASSWORDS = frozenset("""password passwd passw0rd p@ssw0rd letmein welcome admin administrator root kirranas kirranvr kirra camera qwerty qwertyuiop asdfgh asdfghjkl zxcvbn 123456 1234567 12345678 123456789 1234567890 111111 123123 654321 abc123 abcdef abcdefgh iloveyou monkey dragon football baseball sunshine master shadow superman batman trustno1 starwars pokemon naruto lol123 qazwsx computer michelle jessica pepper freedom whatever nicole samantha charlie thomas jordan michael hunter ranger buster soccer hockey killer george crazy pepper123 ginger marlboro diamond golden silver copper bronze ironman avengers chelsea arsenal liverpool manchester australia sydney melbourne brisbane perth adelaide canberra tasmania aussie kangaroo changeme default secret secret123 nas123 server backup family home123 test123 demo123 guest user123 login123 pass123 p@ssword password1 password123 admin123 root123 welcome1 welcome123 hello123 flower purple orange banana apple123 summer winter autumn spring coffee chocolate cheese chicken monkey123 dragon123 shadow123 superman1 batman123 princess angel angels nicole1 jessica1 anthony justin andrew joshua daniel matthew aaaaaa aaaaaaaa abcabc qwe123 qweasd 1q2w3e 1q2w3e4r zxcvbnm asdf1234 qwer1234 iloveyou1 sunshine1 football1 baseball1 dragon1 monkey1 shadow1 master1 killer1 samsung iphone google microsoft windows linux ubuntu debian synology qnap truenas freenas openmediavault casaos unraid proxmox vmware citrix netgear tplink dlink""".split())
+def _is_common_password(pw):
+    low = (pw or "").casefold()
+    table = str.maketrans({"@":"a","0":"o","$":"s","1":"i","!":"i","3":"e","7":"t"})
+    # Strip the digit/symbol tail BEFORE leet too: W3lcome2026 must
+    # reduce to welcome (leet first turns the year's 0 into o).
+    core = re.sub(r"[\d\W_]+$", "", low)
+    for cand in (low, low.translate(table), core, core.translate(table)):
+        base = re.sub(r"[\d\W_]+$", "", cand)
+        if cand in COMMON_PASSWORDS or (len(base) >= 4 and base in COMMON_PASSWORDS):
+            return True
+    return False
+def _has_sequence(pw, run=4):
+    low = (pw or "").casefold()
+    for row in ("abcdefghijklmnopqrstuvwxyz", "0123456789",
+                "qwertyuiop", "asdfghjkl", "zxcvbnm"):
+        for i in range(len(row) - run + 1):
+            seg = row[i:i+run]
+            if seg in low or seg[::-1] in low:
+                return True
+    return False
+def password_health(pw, username=""):
+    """Local strength score 0-100 + label + plain issues. Mirror of the
+    browser meter (kirraPwHealth in PASSWORD_HEALTH_JS) — keep in sync."""
+    pw = pw or ""; user = (username or "").strip().casefold()
+    if not pw:
+        return {"score": 0, "label": "Weak", "issues": ["Enter a password."]}
+    classes = sum(bool(re.search(pat, pw)) for pat in
+                  (r"[a-z]", r"[A-Z]", r"\d", r"[^A-Za-z0-9]"))
+    score = min(50.0, len(pw) * 2.5) + 10 * classes
+    if len(pw) >= 14 and " " in pw: score += 5  # passphrase
+    issues = []
+    if len(pw) < 8: issues.append("Too short — at least 8 characters (14+ recommended).")
+    elif len(pw) < 14: issues.append("Longer is stronger — 14+ characters recommended.")
+    if classes < 3 and len(pw) < 14:
+        issues.append("Mix character types (lowercase, UPPERCASE, numbers, symbols) "
+                      "or use a longer passphrase.")
+    common = _is_common_password(pw)
+    if common:
+        score -= 60; issues.append("This is a common/weak password attackers try first.")
+    if user and pw.casefold() == user:
+        score -= 60; issues.append("Password must not be the same as the username.")
+    elif user and len(user) >= 3 and user in pw.casefold():
+        score -= 25; issues.append("Avoid using the username inside the password.")
+    if len(set(pw)) == 1:
+        score -= 60; issues.append("All the same character is not a password.")
+    elif re.search(r"(.)\1{2,}", pw) or re.match(r"^(.{2,4})\1+$", pw):
+        score -= 15; issues.append("Avoid repeated characters or patterns.")
+    if _has_sequence(pw):
+        score -= 20; issues.append("Avoid sequences like abcd, 1234 or qwerty.")
+    if common or (user and pw.casefold() == user) or len(set(pw)) == 1:
+        score = min(score, 20)
+    if len(pw) < 8: score = min(score, 30)
+    score = max(0, min(100, int(score + 0.5)))  # Math.round parity
+    label = ("Weak" if score < 35 else "Fair" if score < 55
+             else "Strong" if score < 75 else "Excellent")
+    return {"score": score, "label": label, "issues": issues}
+def _password_error(pw, required=False, username=""):
+    """Plain reason a new password is blocked, or None (Fair+ allowed)."""
+    if not pw:
+        return "Password required." if required else None
+    if any(c in pw for c in "\n\r\0"):
+        return "Password must not contain line breaks."
+    if username and pw.casefold() == username.strip().casefold():
+        return "Password must not be the same as the username."
+    if len(pw) < 8:
+        return ("Password must be at least 8 characters "
+                "(a long passphrase of 14+ is recommended)")
+    if len(set(pw)) == 1:
+        return "Password is all the same character — choose a longer passphrase instead"
+    if _is_common_password(pw):
+        return ("Password is a common/weak password attackers try first — "
+                "choose a unique passphrase (14+ characters recommended)")
+    health = password_health(pw, username)
+    if health["label"] == "Weak":
+        why = health["issues"][0] if health["issues"] else "too easy to guess"
+        return f"Password is too weak: {why}"
+    return None
+PASSWORD_HEALTH_JS = r"""
+/* Password health standard (Rasel, 30 Dec 2026) — shared by every
+   Kirra app. Local only: the password never leaves this page for
+   checking. Mirror of password_health() in app.py — keep in sync. */
+(function(){
+ if(window.__kirraPwHealth)return;window.__kirraPwHealth=1;
+ var COMMON=new Set(['password','passwd','passw0rd','p@ssw0rd','letmein','welcome','admin','administrator','root','kirranas','kirranvr','kirra','camera','qwerty','qwertyuiop','asdfgh','asdfghjkl','zxcvbn','123456','1234567','12345678','123456789','1234567890','111111','123123','654321','abc123','abcdef','abcdefgh','iloveyou','monkey','dragon','football','baseball','sunshine','master','shadow','superman','batman','trustno1','starwars','pokemon','naruto','lol123','qazwsx','computer','michelle','jessica','pepper','freedom','whatever','nicole','samantha','charlie','thomas','jordan','michael','hunter','ranger','buster','soccer','hockey','killer','george','crazy','pepper123','ginger','marlboro','diamond','golden','silver','copper','bronze','ironman','avengers','chelsea','arsenal','liverpool','manchester','australia','sydney','melbourne','brisbane','perth','adelaide','canberra','tasmania','aussie','kangaroo','changeme','default','secret','secret123','nas123','server','backup','family','home123','test123','demo123','guest','user123','login123','pass123','p@ssword','password1','password123','admin123','root123','welcome1','welcome123','hello123','flower','purple','orange','banana','apple123','summer','winter','autumn','spring','coffee','chocolate','cheese','chicken','monkey123','dragon123','shadow123','superman1','batman123','princess','angel','angels','nicole1','jessica1','anthony','justin','andrew','joshua','daniel','matthew','aaaaaa','aaaaaaaa','abcabc','qwe123','qweasd','1q2w3e','1q2w3e4r','zxcvbnm','asdf1234','qwer1234','iloveyou1','sunshine1','football1','baseball1','dragon1','monkey1','shadow1','master1','killer1','samsung','iphone','google','microsoft','windows','linux','ubuntu','debian','synology','qnap','truenas','freenas','openmediavault','casaos','unraid','proxmox','vmware','citrix','netgear','tplink','dlink']);
+ var TIPS=['Use a long passphrase — 14+ characters recommended (e.g. three or four random words).',
+  'Make it unique — never reuse a password from another account or site.',
+  'Turn on MFA / passkey where offered (Essential Eight).',
+  'Store it in a password manager, not in notes or chat.',
+  'Never share your password with anyone — admins never need it.'];
+ function isCommon(pw){var low=pw.toLowerCase();
+  function leet(x){return x.replace(/@/g,'a').replace(/0/g,'o').replace(/\$/g,'s').replace(/1/g,'i').replace(/!/g,'i').replace(/3/g,'e').replace(/7/g,'t');}
+  var core=low.replace(/[\d\W_]+$/,'');
+  return [low,leet(low),core,leet(core)].some(function(c){var base=c.replace(/[\d\W_]+$/,'');
+   return COMMON.has(c)||(base.length>=4&&COMMON.has(base));});}
+ function hasSeq(pw){var low=pw.toLowerCase();
+  return ['abcdefghijklmnopqrstuvwxyz','0123456789','qwertyuiop','asdfghjkl','zxcvbnm'].some(function(row){
+   for(var i=0;i+4<=row.length;i++){var seg=row.slice(i,i+4);
+    if(low.indexOf(seg)>=0||low.indexOf(seg.split('').reverse().join(''))>=0)return true;}return false;});}
+ window.kirraPwHealth=function(pw,username){
+  pw=pw||'';var user=(username||'').trim().toLowerCase();
+  if(!pw)return{score:0,label:'Weak',issues:['Enter a password.']};
+  var classes=[/[a-z]/,/[A-Z]/,/\d/,/[^A-Za-z0-9]/].filter(function(r){return r.test(pw);}).length;
+  var score=Math.min(50,pw.length*2.5)+10*classes;
+  if(pw.length>=14&&pw.indexOf(' ')>=0)score+=5;
+  var issues=[];
+  if(pw.length<8)issues.push('Too short — at least 8 characters (14+ recommended).');
+  else if(pw.length<14)issues.push('Longer is stronger — 14+ characters recommended.');
+  if(classes<3&&pw.length<14)issues.push('Mix character types (lowercase, UPPERCASE, numbers, symbols) or use a longer passphrase.');
+  var common=isCommon(pw);
+  if(common){score-=60;issues.push('This is a common/weak password attackers try first.');}
+  if(user&&pw.toLowerCase()===user){score-=60;issues.push('Password must not be the same as the username.');}
+  else if(user.length>=3&&pw.toLowerCase().indexOf(user)>=0){score-=25;issues.push('Avoid using the username inside the password.');}
+  var allSame=pw.split('').every(function(c){return c===pw[0];});
+  if(allSame){score-=60;issues.push('All the same character is not a password.');}
+  else if(/(.)\1{2,}/.test(pw)||/^(.{2,4})\1+$/.test(pw)){score-=15;issues.push('Avoid repeated characters or patterns.');}
+  if(hasSeq(pw)){score-=20;issues.push('Avoid sequences like abcd, 1234 or qwerty.');}
+  if(common||allSame||(user&&pw.toLowerCase()===user))score=Math.min(score,20);
+  if(pw.length<8)score=Math.min(score,30);
+  score=Math.max(0,Math.min(100,Math.round(score)));
+  return{score:score,label:score<35?'Weak':score<55?'Fair':score<75?'Strong':'Excellent',issues:issues};};
+ window.kirraPwHealthError=function(pw,username){
+  if(!pw)return'Password required.';
+  if(username&&pw.toLowerCase()===username.trim().toLowerCase())return'Password must not be the same as the username.';
+  if(pw.length<8)return'Password must be at least 8 characters (a long passphrase of 14+ is recommended).';
+  if(pw.split('').every(function(c){return c===pw[0];}))return'Password is all the same character — choose a longer passphrase instead.';
+  if(isCommon(pw))return'Password is a common/weak password attackers try first — choose a unique passphrase (14+ characters recommended).';
+  var h=window.kirraPwHealth(pw,username);
+  if(h.label==='Weak')return'Password is too weak: '+(h.issues[0]||'too easy to guess');
+  return'';};
+ var css='.kpw{flex:1 1 100%;margin:6px 0 10px;font-size:12.5px;line-height:1.45;text-align:left}'
+  +'.kpw-track{height:8px;border-radius:99px;background:rgba(127,127,127,.25);overflow:hidden}'
+  +'.kpw-fill{height:100%;width:0;border-radius:99px;transition:width .15s}'
+  +'.kpw-Weak{background:#ef476f}.kpw-Fair{background:#e8b64c}.kpw-Strong{background:#2ec4b6}.kpw-Excellent{background:#2ee66b}'
+  +'.kpw-label{font-weight:700;margin-top:4px}.kpw ul{margin:4px 0 0;padding-left:18px;opacity:.85}'
+  +'.kpw details{margin-top:4px;opacity:.9}.kpw summary{cursor:pointer}'
+  +'.kpw-confirm{flex:1 1 100%;font-size:12.5px;margin:4px 0 10px;text-align:left}'
+  +'.kpw-ok{color:#2ee66b}.kpw-bad{color:#ff8fa3}';
+ var st=document.createElement('style');st.id='kirra-pw-health-css';st.textContent=css;
+ (document.head||document.documentElement).appendChild(st);
+ function usernameFor(input){
+  if(input.dataset.pwUsername)return input.dataset.pwUsername;
+  if(input.dataset.pwUsernameField){var f=document.getElementById(input.dataset.pwUsernameField);
+   if(f)return f.value;}
+  var form=input.closest('form')||document;
+  var u=form.querySelector('[data-pw-user],input[name=username],input[name=name],#liAdmin');
+  if(u&&u.value)return u.value;
+  var dis=form.querySelector('input[disabled]');
+  return dis?dis.value:'';}
+ function anchor(input){var w=input.parentNode;
+  return (w&&w.tagName==='SPAN')?w:input;}
+ function render(input,box){
+  var pw=input.value;
+  if(!pw){box.style.display='none';input.setCustomValidity('');return;}
+  box.style.display='block';
+  var h=window.kirraPwHealth(pw,usernameFor(input));
+  var err=window.kirraPwHealthError(pw,usernameFor(input));
+  var note=err?'⛔ '+err:(h.label==='Fair'?'⚠️ Fair — allowed, but a longer passphrase is much safer.':'');
+  box.innerHTML='<div class=kpw-track role=meter aria-label="Password strength" aria-valuemin=0 aria-valuemax=100 aria-valuenow='+h.score+'>'
+   +'<div class="kpw-fill kpw-'+h.label+'" style="width:'+h.score+'%"></div></div>'
+   +'<div class=kpw-label>Password strength: '+h.label+' ('+h.score+'/100) · '+pw.length+' characters</div>'
+   +(note?'<div>'+note.replace(/</g,'&lt;')+'</div>':'')
+   +(h.issues.length?'<ul>'+h.issues.map(function(i){return'<li>'+i.replace(/</g,'&lt;')+'</li>';}).join('')+'</ul>':'')
+   +'<details><summary>🛡️ Essential Eight password tips</summary><ul>'
+   +TIPS.map(function(t){return'<li>'+t+'</li>';}).join('')+'</ul></details>';
+  input.setCustomValidity(err||'');}
+ function renderConfirm(input,box){
+  var main=document.getElementById(input.dataset.pwConfirmFor||'')
+   ||(input.form?input.form.querySelector('[data-pw-health]'):null);
+  if(!input.value){box.style.display='none';input.setCustomValidity('');return;}
+  box.style.display='block';
+  var ok=main&&input.value===main.value;
+  box.className='kpw-confirm '+(ok?'kpw-ok':'kpw-bad');
+  box.textContent=ok?'✓ Passwords match':'✗ Passwords do not match yet';
+  input.setCustomValidity(ok?'':'Passwords do not match');}
+ function attach(root){
+  (root||document).querySelectorAll(
+   'input[data-pw-health],input[autocomplete="new-password"]:not([data-pw-confirm-for])'
+  ).forEach(function(input){
+   if(input.dataset.pwHealthAttached)return;input.dataset.pwHealthAttached=1;
+   var box=document.createElement('div');box.className='kpw';box.setAttribute('aria-live','polite');
+   anchor(input).insertAdjacentElement('afterend',box);
+   var upd=function(){render(input,box);
+    document.querySelectorAll('input[data-pw-confirm-for]').forEach(function(c){
+     if(c._kpwBox)renderConfirm(c,c._kpwBox);});};
+   input.addEventListener('input',upd);input.addEventListener('change',upd);
+   var form=input.closest('form');
+   if(form)form.querySelectorAll('input[name=username],input[name=name]').forEach(function(u){
+    u.addEventListener('input',upd);});
+   if(input.dataset.pwUsernameField){var uf=document.getElementById(input.dataset.pwUsernameField);
+    if(uf)uf.addEventListener('input',upd);}
+   if(form){var act=form.querySelector('select[name=action]');
+    if(act)act.addEventListener('change',function(){
+     if(act.value!=='user-password')input.setCustomValidity('');else upd();});}
+   var liAdmin=document.getElementById('liAdmin');
+   if(liAdmin)liAdmin.addEventListener('input',upd);
+   upd();});
+  (root||document).querySelectorAll('input[data-pw-confirm-for]').forEach(function(input){
+   if(input.dataset.pwHealthAttached)return;input.dataset.pwHealthAttached=1;
+   var box=document.createElement('div');box.className='kpw-confirm';box.setAttribute('aria-live','polite');
+   input._kpwBox=box;anchor(input).insertAdjacentElement('afterend',box);
+   input.addEventListener('input',function(){renderConfirm(input,box);});
+   renderConfirm(input,box);});}
+ window.kirraPwHealthAttach=attach;
+ /* Block very weak passwords on submit (capture, before form handlers);
+    Fair is warned in the meter but allowed. */
+ document.addEventListener('submit',function(e){
+  var form=e.target;if(!form.querySelectorAll)return;
+  var bad=null,msg='';
+  form.querySelectorAll('input[data-pw-health]').forEach(function(input){
+   if(bad)return;
+   var act=form.querySelector('select[name=action]');
+   var required=input.required||(act&&act.value==='user-password');
+   if(!input.value&&!required)return;
+   var err=window.kirraPwHealthError(input.value,usernameFor(input));
+   if(err){bad=input;msg=err;}});
+  if(!bad)form.querySelectorAll('input[data-pw-confirm-for]').forEach(function(input){
+   if(bad)return;var main=document.getElementById(input.dataset.pwConfirmFor||'')
+    ||form.querySelector('[data-pw-health]');
+   if(main&&(input.value||main.value)&&input.value!==main.value){
+    bad=input;msg='Passwords do not match.';}});
+  if(bad){e.preventDefault();e.stopPropagation();
+   var box=anchor(bad).nextElementSibling;
+   if(box&&box.classList.contains('kpw')){box.style.display='block';
+    if(!bad.value)box.innerHTML='<div class=kpw-label>⛔ '+msg+'</div>';}
+   bad.focus();bad.reportValidity&&bad.reportValidity();}
+ },true);
+ new MutationObserver(function(){attach();}).observe(document.documentElement,{childList:true,subtree:true});
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',function(){attach();});
+ attach();
+})();
+"""
 # ---------------------------------------------------------- user management
 # Rasel 30 Dec 2026: KirraNVR has its own user management (admin /
 # operator / viewer own-login users). When installed/accessed via
@@ -1178,14 +1417,19 @@ def user_action(data, session=None):
         if rec or is_sso:
             return {"ok":False,"error":"That username already exists (usernames are case-insensitive)."}
         pw=data.get("password") or ""
-        if len(pw)<8: return {"ok":False,"error":"Password must be at least 8 characters."}
+        err=_password_error(pw,required=True,username=username)
+        if err: return {"ok":False,"error":err}
+        if data.get("confirm") is not None and data.get("confirm")!=pw:
+            return {"ok":False,"error":"Passwords do not match — type the same password twice."}
         role=normalise_role(data.get("role"))
         cfg.setdefault("users",{})[username]={**hash_password(pw),"role":role,
             "display_name":(data.get("display_name") or "")[:60],"disabled":False,
             "created":time.strftime("%Y-%m-%d %H:%M:%S")}
         audit_log(cfg,"user_create",{"username":username,"role":role,"by":actor})
         save_config(cfg)
-        return {"ok":True,"message":f"User {username} created ({role}).","users":public_users(cfg)}
+        fair=" (Fair password — a longer passphrase is much safer.)" \
+            if password_health(pw,username)["label"]=="Fair" else ""
+        return {"ok":True,"message":f"User {username} created ({role}).{fair}","users":public_users(cfg)}
     if not rec:
         if is_sso:
             return {"ok":False,"error":f"{username} is a KirraNAS user — change password, role or access in KirraNAS (per-app ACL), not in KirraNVR."}
@@ -1207,11 +1451,16 @@ def user_action(data, session=None):
         return {"ok":True,"message":f"User {username} updated.","users":public_users(cfg)}
     if act=="reset_password":
         pw=data.get("password") or ""
-        if len(pw)<8: return {"ok":False,"error":"Password must be at least 8 characters."}
+        err=_password_error(pw,required=True,username=username)
+        if err: return {"ok":False,"error":err}
+        if data.get("confirm") is not None and data.get("confirm")!=pw:
+            return {"ok":False,"error":"Passwords do not match — type the same password twice."}
         rec.update(hash_password(pw)); cfg["users"][key]=rec
         audit_log(cfg,"user_password_reset",{"username":username,"by":actor})
         save_config(cfg)
-        return {"ok":True,"message":f"Password reset for {username}.","users":public_users(cfg)}
+        fair=" (Fair password — a longer passphrase is much safer.)" \
+            if password_health(pw,username)["label"]=="Fair" else ""
+        return {"ok":True,"message":f"Password reset for {username}.{fair}","users":public_users(cfg)}
     if act=="delete":
         if username==actor:
             return {"ok":False,"error":"You cannot delete your own account."}
@@ -1234,10 +1483,10 @@ def create_own_admin(cfg, username, password, confirm):
     username=canonical_username(username)
     if not re.fullmatch(r"[a-z0-9._-]{2,32}",username):
         return {"ok":False,"error":"Username: 2-32 letters, numbers, . _ or -"}
-    if len(password or "")<8:
-        return {"ok":False,"error":"Password must be at least 8 characters."}
     if password!=confirm:
         return {"ok":False,"error":"Passwords do not match — type the same password twice."}
+    err=_password_error(password or "",required=True,username=username)
+    if err: return {"ok":False,"error":err}
     if _find_own_user(cfg,username)[1] or username in {
             canonical_username(k) for k in (cfg.get("sso_users") or {})}:
         return {"ok":False,"error":"That username already exists — sign in instead."}
@@ -2783,8 +3032,16 @@ SSO is not used.</p>
 <input id=nuDisplay placeholder="Display name (optional)" size=20>
 <select id=nuRole><option value=viewer>Viewer (read-only)</option>
 <option value=operator>Operator</option><option value=admin>Admin</option></select>
-<input id=nuPass type=password placeholder="Password (8+ chars)" size=20>
-<button onclick=createUser()>➕ Create user</button></div></div>
+<input id=nuPass type=password placeholder="New password (14+ passphrase best)" size=24
+ autocomplete=new-password data-pw-health data-pw-username-field=nuName>
+<input id=nuPass2 type=password placeholder="Confirm new password" size=20
+ autocomplete=new-password data-pw-confirm-for=nuPass>
+<button onclick=createUser()>➕ Create user</button></div>
+<p class=muted>🛡️ Essential Eight password tips: use a long unique passphrase
+(14+ characters), never reuse or share it, store it in a password manager, and
+turn on MFA / a passkey wherever offered. Strength is checked on this device
+only — never sent anywhere for checking, logged, or stored in plain text.
+Very weak passwords are blocked; Fair is warned but allowed.</p></div>
 <div class=card id=stab-agent style=display:none><span id=desktop-agent></span><h3>💻 Desktop Agent — your computer's webcam in KirraNVR</h3>
 <p class=muted>KirraNVR's own integration: install the small <b>KirraNVR Desktop Agent</b> on a
 Windows/Mac/Linux computer and its webcam (or any connected camera) becomes a KirraNVR camera —
@@ -3078,10 +3335,38 @@ function renderUsers(users){const el=$('#userList');if(!el)return;
  (u.editable?'<select id="ur-'+esc(u.username)+'">'+['viewer','operator','admin'].map(r=>'<option value='+r+(r==u.role?' selected':'')+'>'+r+'</option>').join('')+'</select> <button class=ghost onclick="updateUser(\''+esc(u.username)+'\')">Save role</button> <button class=ghost onclick="toggleUser(\''+esc(u.username)+'\','+(!u.disabled)+')">'+(u.disabled?'Enable':'Disable')+'</button> <button class=ghost onclick="resetUserPass(\''+esc(u.username)+'\')">Reset password</button> <button class=ghost onclick="deleteUser(\''+esc(u.username)+'\')">Delete</button>'
  :'<span class=muted>Managed in KirraNAS</span>')+'</td></tr>').join('')+'</table>';}
 async function userAct(body){const r=await api('/api/users',body);notify(r);if(r.users)renderUsers(r.users);return r;}
-async function createUser(){const r=await userAct({action:'create',username:$('#nuName').value,display_name:$('#nuDisplay').value,role:$('#nuRole').value,password:$('#nuPass').value});if(r.ok){$('#nuName').value='';$('#nuDisplay').value='';$('#nuPass').value='';}}
+async function createUser(){const pw=$('#nuPass').value;
+ const err=window.kirraPwHealthError?kirraPwHealthError(pw,$('#nuName').value):'';
+ if(err){toast(err,'err');$('#nuPass').focus();return;}
+ if(pw!==$('#nuPass2').value){toast('Passwords do not match — type the same password twice.','err');$('#nuPass2').focus();return;}
+ const r=await userAct({action:'create',username:$('#nuName').value,display_name:$('#nuDisplay').value,role:$('#nuRole').value,password:pw,confirm:$('#nuPass2').value});
+ if(r.ok){$('#nuName').value='';$('#nuDisplay').value='';$('#nuPass').value='';$('#nuPass2').value='';
+  $('#nuPass').dispatchEvent(new Event('input'));$('#nuPass2').dispatchEvent(new Event('input'));}}
 async function updateUser(u){await userAct({action:'update',username:u,role:$('#ur-'+u).value});}
 async function toggleUser(u,dis){await userAct({action:'update',username:u,disabled:dis});}
-async function resetUserPass(u){const pw=await promptDlg('New password for '+u+' (8+ characters)','');if(pw)await userAct({action:'reset_password',username:u,password:pw});}
+function resetUserPass(u){const ov=document.createElement('div');ov.className='dlgOverlay';
+ ov.innerHTML='<div class=dlg role=dialog aria-modal=true aria-label="Reset password"><p></p>'
+ +'<input id=resetPw type=password placeholder="New password (14+ passphrase best)" autocomplete=new-password data-pw-health>'
+ +'<input id=resetPw2 type=password placeholder="Confirm new password" autocomplete=new-password data-pw-confirm-for=resetPw>'
+ +'<p class=muted>🛡️ Essential Eight: long unique passphrase (14+), never reuse or share, password manager, MFA / passkey where offered. Checked on this device only.</p>'
+ +'<div class=row><button class=ghost data-a=no>Cancel</button><button data-a=yes>Reset password</button></div></div>';
+ ov.querySelector('p').textContent='New password for '+u;
+ const pwEl=ov.querySelector('#resetPw');pwEl.dataset.pwUsername=u;
+ const close=()=>{document.removeEventListener('keydown',key);ov.remove();};
+ const key=e=>{if(e.key=='Escape')close();};
+ document.addEventListener('keydown',key);
+ ov.onclick=e=>{if(e.target==ov)close();};
+ ov.querySelector('[data-a=no]').onclick=close;
+ ov.querySelector('[data-a=yes]').onclick=async()=>{
+  const pw=pwEl.value,cf=ov.querySelector('#resetPw2').value;
+  const err=window.kirraPwHealthError?kirraPwHealthError(pw,u):'';
+  if(err){toast(err,'err');pwEl.focus();return;}
+  if(pw!==cf){toast('Passwords do not match — type the same password twice.','err');ov.querySelector('#resetPw2').focus();return;}
+  const r=await userAct({action:'reset_password',username:u,password:pw,confirm:cf});
+  if(r.ok)close();};
+ document.body.appendChild(ov);pwEyes(ov);
+ if(window.kirraPwHealthAttach)kirraPwHealthAttach(ov);
+ pwEl.focus();}
 async function deleteUser(u){if(await confirmDlg('Delete KirraNVR user '+u+'? Recordings and cameras are not affected.'))await userAct({action:'delete',username:u});}
 async function load(){const s=await api('/api/state');myRole=s.role||'viewer';renderUsers(s.users||[]);cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
  brands=s.brands||[];agentTokens=s.agent_tokens||[];agentPanel=s.agent_panel||{};renderAgentPanel();renderAgentTokens();
@@ -3295,7 +3580,7 @@ function openEdit(id){const c=cams.find(x=>x.id==id);if(!c)return;
  <label>Host / IP<input id=eHost value="${esc(c.host||c.ip||'')}" ${desktop?'disabled':''}></label>
  <label>RTSP port<input id=ePort type=number min=1 max=65535 value="${c.rtsp_port||554}" ${desktop?'disabled':''}></label>
  <label>Username<input id=eUser value="${esc(c.username||'')}" autocomplete=off></label>
- <label>Password (blank = keep current)<input id=ePass type=password placeholder="•••••••• (unchanged)" autocomplete=new-password></label>
+ <label>Password (blank = keep current)<input id=ePass type=password placeholder="•••••••• (unchanged)" autocomplete=off data-camera-password></label>
  <label>Location / room<input id=eLoc value="${esc(c.location||'')}" placeholder="e.g. Front door, Study"></label>
  <label>Enabled<select id=eEnabled><option value=1 ${c.enabled!==false?'selected':''}>✅ Enabled</option>
  <option value=0 ${c.enabled===false?'selected':''}>⏸ Disabled (no live/record)</option></select></label>
@@ -3474,6 +3759,7 @@ async function browseStorage(path){const r=await api('/api/browse?path='+encodeU
 function pickStorage(p){$('#storage').value=p.replace(/\/+$/,'')+'/kirranvr';
  $('#browseBox').innerHTML='';toast('Recordings will go to '+$('#storage').value+' — press Save','info');}
 
+__PWHEALTH_JS__
 function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
  i.dataset.eye=1;const w=document.createElement('span');
  w.style.cssText='position:relative;display:inline-flex;flex:'+(i.style.flex||'0 1 auto');
@@ -3489,6 +3775,8 @@ document.addEventListener('DOMContentLoaded',()=>pwEyes());pwEyes();
 load();setInterval(()=>{document.querySelectorAll('.cam img').forEach(i=>{i.src=i.src.split('?')[0]+'?t='+Date.now()})},15000);
 </script></body></html>
 """
+
+PAGE=PAGE.replace("__PWHEALTH_JS__",PASSWORD_HEALTH_JS)
 
 LOGIN = """<!doctype html><html><head><meta charset=utf-8><title>KirraNVR login</title>
 <style>body{font-family:system-ui;background:#17102b;color:#fff;display:grid;place-items:center;height:100vh}
@@ -3524,8 +3812,13 @@ button{background:#e8b64c;border:0;font-weight:700;cursor:pointer}.tag{color:#e8
 <div class=choice><h3>👤 Create my KirraNVR admin account</h3>
 <p class=muted>Your own KirraNVR username/password — no KirraNAS or Linux account needed. This is the app admin; keep the password safe.</p>
 <form method=POST action=/setup><input name=username placeholder="Choose a username" required autocomplete=username>
-<input name=password type=password placeholder="Password (8+ characters)" required autocomplete=new-password>
-<input name=confirm type=password placeholder="Repeat password" required autocomplete=new-password>
+<input id=setupPw name=password type=password placeholder="New password (14+ passphrase best)" required autocomplete=new-password data-pw-health>
+<input name=confirm type=password placeholder="Confirm new password" required autocomplete=new-password data-pw-confirm-for=setupPw>
+<p class=muted>🛡️ Essential Eight password tips: use a long unique passphrase
+(14+ characters), never reuse or share it, store it in a password manager, and
+turn on MFA / a passkey wherever offered. Strength is checked on this device
+only — never sent anywhere for checking, logged, or stored in plain text.
+Very weak passwords are blocked; Fair is warned but allowed.</p>
 <button>Create admin &amp; open KirraNVR</button></form></div>
 <p class=muted>{note}</p></div><script>
 function pwEyes(root){(root||document).querySelectorAll('input[type=password]:not([data-eye])').forEach(i=>{
@@ -3538,6 +3831,7 @@ function pwEyes(root){(root||document).querySelectorAll('input[type=password]:no
  b.onclick=()=>{i.type=i.type=='password'?'text':'password';b.textContent=i.type=='password'?'👁':'🙈';i.focus();};
  w.appendChild(b);});}
 pwEyes();
+__PWHEALTH_JS__
 </script></body></html>"""
 
 def login_page(err=""):
@@ -3566,7 +3860,7 @@ def setup_page(err=""):
     note=("You can also create a KirraNVR account later: sign in first, then open /setup."
           if not st["fresh"] else
           "After setup you land in KirraNVR to discover and add cameras.")
-    return SETUP.replace("{err}",err).replace("{choices}",choices).replace("{note}",note)
+    return SETUP.replace("{err}",err).replace("{choices}",choices).replace("{note}",note).replace("__PWHEALTH_JS__",PASSWORD_HEALTH_JS)
 
 def pam_auth(username, password):
     """Host PAM login (same approach as KirraNAS/KirraDisk).

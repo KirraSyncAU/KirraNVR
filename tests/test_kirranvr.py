@@ -1454,13 +1454,13 @@ class UserManagementTests(unittest.TestCase):
         self.admin={"username":"Rasel","role":"admin","source":"kirranvr"}
     def test_create_roles_case_insensitive_password_case_sensitive(self):
         r=app.user_action({"action":"create","username":"Family","role":"viewer",
-                           "password":"PassWord1"},self.admin)
+                           "password":"BlueRiver9!"},self.admin)
         self.assertTrue(r["ok"],r)
         cfg=app.load_config()
-        self.assertEqual(app.own_user_auth(cfg,"FAMILY","PassWord1"),"viewer")
-        self.assertIsNone(app.own_user_auth(cfg,"family","password1"))
+        self.assertEqual(app.own_user_auth(cfg,"FAMILY","BlueRiver9!"),"viewer")
+        self.assertIsNone(app.own_user_auth(cfg,"family","blueriver9!"))
         dup=app.user_action({"action":"create","username":"FAMILY","role":"admin",
-                             "password":"PassWord1"},self.admin)
+                             "password":"BlueRiver9!"},self.admin)
         self.assertFalse(dup["ok"])
     def test_non_admin_cannot_manage_users(self):
         for role in ("viewer","operator","user"):
@@ -1468,11 +1468,11 @@ class UserManagementTests(unittest.TestCase):
             self.assertFalse(r["ok"],role)
     def test_update_disable_reset_delete_and_audit(self):
         app.user_action({"action":"create","username":"op1","role":"operator",
-                         "password":"PassWord1"},self.admin)
+                         "password":"BlueRiver9!"},self.admin)
         r=app.user_action({"action":"update","username":"OP1","role":"viewer"},self.admin)
         self.assertTrue(r["ok"],r)
         app.user_action({"action":"update","username":"op1","disabled":True},self.admin)
-        self.assertIsNone(app.own_user_auth(app.load_config(),"op1","PassWord1"))
+        self.assertIsNone(app.own_user_auth(app.load_config(),"op1","BlueRiver9!"))
         app.user_action({"action":"update","username":"op1","disabled":False},self.admin)
         app.user_action({"action":"reset_password","username":"op1",
                          "password":"NewPass99"},self.admin)
@@ -1483,7 +1483,7 @@ class UserManagementTests(unittest.TestCase):
             self.assertIn(a,actions)
     def test_last_admin_and_self_protection(self):
         app.user_action({"action":"create","username":"rasel","role":"admin",
-                         "password":"PassWord1"},self.admin)
+                         "password":"BlueRiver9!"},self.admin)
         self.assertFalse(app.user_action(
             {"action":"delete","username":"rasel"},self.admin)["ok"])
         self.assertFalse(app.user_action(
@@ -1505,7 +1505,7 @@ class UserManagementTests(unittest.TestCase):
         self.assertEqual(sso["managed_by"],"KirraNAS"); self.assertFalse(sso["editable"])
         for act in ("update","delete","reset_password"):
             r=app.user_action({"action":act,"username":"azmery","role":"admin",
-                               "password":"PassWord1"},self.admin)
+                               "password":"BlueRiver9!"},self.admin)
             self.assertFalse(r["ok"],act); self.assertIn("KirraNAS",r["error"])
     def test_role_ranks_viewer_read_only(self):
         self.assertTrue(app.can({"role":"viewer"},"viewer"))

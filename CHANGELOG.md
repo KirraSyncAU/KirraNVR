@@ -1,4 +1,19 @@
 # Changelog
+## Unreleased
+- 🔐 **Password health wherever a password is set/changed (Rasel,
+  30 Dec 2026):** setup wizard create admin and Settings → 👥 Users
+  create/reset password now share the Kirra standard live local
+  strength meter (bar + Weak/Fair/Strong/Excellent + score, length,
+  character mix, common/weak list, username match, repeated/sequence
+  checks), Essential Eight tips (14+ passphrase, unique/never reuse,
+  MFA/passkey, password manager, never share), confirm-match
+  indicator and the existing show/hide eye. Very weak passwords are
+  blocked client + server with a plain reason (min 8, common incl.
+  leet/trailing variants, = username, all same character, Weak
+  score); Fair is warned but allowed. Checking is local only — never
+  sent anywhere, never logged/stored in plaintext; login,
+  token-reveal (admin password) and camera password fields get no
+  meter. `tests/test_password_health.py`.
 ## 0.3.1 — user management + KirraNAS SSO user applies (30 Dec 2026)
 Settings → 👥 Users (admin only): create/edit role/disable/delete own KirraNVR users, password reset, audit trail; roles **admin** (cameras/settings/tokens/users), **operator** (watch/playback/PTZ/record/summary), **viewer** (read-only, enforced server-side). Usernames case-insensitive, passwords case-sensitive; last-admin and self-delete/demote protected. When installed/accessed via KirraNAS SSO/Gatekeeper/OIDC the KirraNAS user applies automatically — identity, role (KirraNAS admin→admin, operator group→operator, otherwise viewer) and per-app ACL (KirraNAS enforces deny at authorize; a deny claim is also honoured here with a plain 403). SSO users are listed as **KirraNAS-managed** (password/role/access changed in KirraNAS, not locally); own users keep working when SSO is not used. Non-admin sessions no longer receive agent tokens/audit/user list in /api/state.
 ## 0.3.0 — docs standard + page JS fix (30 Dec 2026)
