@@ -50,7 +50,7 @@ class SystemDestinationTests(unittest.TestCase):
         for k in ("version","hostname","uptime_s","history","storage",
                   "warnings","rclone","deployment","destination"):
             self.assertIn(k, info)
-        self.assertEqual(info["version"],"0.3.10")
+        self.assertEqual(info["version"],"0.3.11")
         self.assertTrue(info["history"])
 
     def test_rclone_status_test_and_fallback(self):

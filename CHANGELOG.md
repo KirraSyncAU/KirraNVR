@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.11 — Cloud & Shares rclone GUI (30 Dec 2026)
+- Settings → Recording → Cloud & Shares now matches KirraBackup & Sync: left submenu + Connected Remotes tree (Test/Browse/Configure/Edit/Delete, expandable shares), right Cloud remotes form (SMB/SFTP/WebDAV/S3/B2/Drive/OneDrive/Dropbox/Box/pCloud type fields, 1️⃣ Test connection, 2️⃣ Add remote, ↻ Refresh). Same rclone remote code as KirraBackup, adapted only for the NVR recording-destination binding (Browse → Configure selects the folder; Sync local-cache fallback / Mount destination switch preserved). Credentials only in rclone config (0600, obscured/masked).
+
 ## 0.3.10 — System tab loading fix (30 Dec 2026)
 - System tab renders basic storage instantly, 8s timeout with plain Retry, cached ffmpeg/rclone/IP lookups, single storage scan, no write-probe on load. Download Windows agent unchanged.
 

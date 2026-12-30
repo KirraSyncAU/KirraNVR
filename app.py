@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.10"
+VERSION = "0.3.11"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 # Windows Desktop Agent BuildKit, bundled with the app and served from
 # Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
@@ -1894,6 +1894,19 @@ def camera_action(data):
         return rclone_connect(cfg, data)
     if act == "rclone_sync":
         r=rclone_sync_now(cfg); return {"ok":r["ok"],"message":r["message"],"rclone":rclone_status(cfg)}
+    if act == "rclone_remotes":
+        _RCLONE_CACHE["t"]=0
+        return {"ok":True,"message":"","rclone":rclone_status(cfg)}
+    if act == "rclone_remote_test_form":
+        return rclone_remote_test_form(cfg, data)
+    if act == "rclone_remote_add":
+        return rclone_remote_add(cfg, data)
+    if act == "rclone_remote_delete":
+        return rclone_remote_delete(cfg, data.get("name",""))
+    if act == "rclone_remote_browse":
+        return rclone_remote_browse(cfg, data.get("path",""))
+    if act == "rclone_use_destination":
+        return rclone_use_destination(cfg, data)
     if act == "storage_cleanup":
         r=apply_storage_guard(cfg)
         return {"ok":True,"message":r["message"],"storage":storage_status(cfg)}
@@ -3675,9 +3688,27 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .hddBanner.green{background:#173d28;border:1px solid #2e7d4f}
 .hddBanner.yellow{background:#4a3d14;border:1px solid #e8b64c}
 .hddBanner.red{background:#571f2b;border:1px solid #ff6b81;font-weight:600}
+.cloudWrap{display:grid;grid-template-columns:250px 1fr;gap:14px;align-items:start;margin-top:8px}
+.cloudLeft{display:flex;flex-direction:column;gap:6px}
+.cloudLeft>button{text-align:left;background:#33265e;color:#fff;font-weight:600}
+.cloudLeft>button.on{background:#b79cff;color:#17102b}
+.leftsec{font-size:12px;letter-spacing:.04em;color:#cbbcff;margin:12px 0 2px;text-transform:uppercase}
+.treeparent{background:#1d1438;border:1px solid #4a3a7d;border-radius:10px;padding:6px}
+.treerow{display:flex;gap:4px;align-items:stretch}
+.treetoggle{padding:4px 8px;background:#33265e;color:#fff}
+.leftitem{flex:1;text-align:left;background:#33265e;color:#fff;font-weight:600;padding:7px 9px}
+.leftitem small{display:block;font-weight:400;color:#cbbcff;font-size:11px}
+.treeacts{display:flex;gap:4px;flex-wrap:wrap;margin:5px 0 2px}
+.treeacts button{padding:4px 7px;font-size:11px;background:#33265e;color:#fff}
+.treechildren{margin-left:16px;display:flex;flex-direction:column;gap:5px;margin-top:5px}
+.cloudRight{background:#1d1438;border:1px solid #4a3a7d;border-radius:12px;padding:14px;min-width:0}
+.cloudRight input,.cloudRight select{width:calc(100% - 26px);box-sizing:border-box}
+.cloudRight .pathrow{display:grid;grid-template-columns:1fr 240px;gap:8px}
+.cloudRight .pathrow input,.cloudRight .pathrow select{width:100%}
+@media(max-width:820px){.cloudWrap{grid-template-columns:1fr}.cloudRight .pathrow{grid-template-columns:1fr}}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.10</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.11</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -3889,17 +3920,41 @@ compromised.</p></div>
 <button onclick=destSwitch()>✅ Switch destination</button></div>
 <p class=muted>Local pool folder, a mounted network share (SMB/NFS mounted under /mnt), or an rclone mountpoint. <b>Test</b> checks writable + free space first. Switching <b>preserves old recordings</b> where they are — they stay playable — and restarts recorders onto the new folder.</p>
 <div id=destMsg class=muted></div>
-<h4>☁️ rclone remote folder</h4>
+<h4>☁️ Cloud &amp; Shares — rclone remotes</h4>
+<div class=cloudWrap>
+<aside class=cloudLeft>
+<button class=on onclick="document.getElementById('cloudRemotesCard').scrollIntoView({behavior:'smooth'})">Cloud remotes</button>
+<button onclick="document.getElementById('destPath').scrollIntoView({behavior:'smooth'});document.getElementById('destPath').focus()">Connect a share</button>
+<button onclick="document.getElementById('destPath').scrollIntoView({behavior:'smooth'})">Recording destination</button>
+<button onclick="document.getElementById('rcMode').scrollIntoView({behavior:'smooth'})">Sync / Mount</button>
+<div id=connectedRemotesLeft><div class=leftsec>☁ Connected remotes (0)</div><p class=muted>None yet — add one on the right; it appears here, expand it to see its shares.</p></div>
+</aside>
+<div class=cloudRight id=cloudRemotesCard>
+<h3 style="margin-top:0">☁️ KirraNVR Cloud &amp; Shares</h3>
+<p class=muted>Powered by <b>rclone</b> — record/sync to local folders, NAS shares and 70+ cloud storages (Google Drive, OneDrive, S3, Backblaze, WebDAV, SFTP and more). Same Cloud &amp; Shares experience as KirraBackup &amp; Sync.</p>
 <div id=rcloneInfo class=muted>Loading…</div>
+<h3>Cloud remotes <button class=ghost onclick="refreshRemotes()">↻ Refresh remotes</button></h3>
+<div class=muted><b>Saved remotes</b> — each with 🔌 Test / 📁 Browse / ⚙ Configure / ✏ Edit / 🗑 Delete:</div>
+<div id=remotesList class=muted>No cloud remotes yet — add one below, then press ↻ Refresh remotes.</div>
+<div class=pathrow><input id=remotename placeholder="Remote name e.g. ip3 or gdrive" autocomplete=off>
+<select id=remotetype onchange="remoteForm()"><option value=smb>smb — Windows/NAS share</option><option value=sftp>sftp</option><option value=webdav>webdav</option><option value=drive>drive — Google Drive</option><option value=onedrive>onedrive</option><option value=s3>s3</option><option value=b2>b2 — Backblaze</option><option value=dropbox>dropbox</option><option value=box>box</option><option value=pcloud>pcloud</option></select></div>
+<div id=remotefields></div>
+<p><button onclick="testRemoteForm()">1️⃣ 🔌 Test connection</button>
+<button onclick="addRemote()">2️⃣ ＋ Add remote</button></p>
+<div id=remotemsg class=muted></div><div id=remoteshares></div>
+<div id=remoteBrowseBox></div>
+<p class=muted>Pick the type first — the connection details for that type appear above (SMB: server/username/password; SFTP: host/port/user/password-or-key; WebDAV: URL/user/password; S3/B2: keys; Drive/OneDrive/Dropbox/Box/pCloud: browser sign-in). <b>Test connection</b> checks the details before saving. After a successful connection the <b>share/folder names list here</b> — 📁 Browse a share to select a folder (fills the recording destination below). Saved remotes appear in the left panel. Credentials stay in rclone's own config file (0600, passwords obscured/masked — never shown back, logged or stored in KirraNVR config).</p>
+<h4>Recording destination on this remote</h4>
 <div class=row><label><input type=checkbox id=rcEnabled> Connect rclone</label>
-<label>Remote</label><select id=rcRemote></select>
-<label>Remote folder</label><input id=rcPath size=18 value=kirranvr>
-<label>Mode</label><select id=rcMode><option value=sync>Sync (local cache fallback)</option><option value=mount>Mount</option></select>
-<label>Mountpoint</label><input id=rcMount size=22 value=/mnt/kirranvr-rclone></div>
-<div class=row><button class=ghost onclick=rcloneTest()>🧪 Test remote</button>
-<button onclick=rcloneConnect()>☁️ Connect / save</button>
-<button class=ghost onclick=rcloneSync()>↻ Sync now</button></div>
-<p class=muted>Credentials stay in rclone's own config (<code>rclone config</code> on the host) — KirraNVR only uses the remote name. <b>Sync</b> copies recordings in the background; if the remote is down, recording continues to the local cache and sync retries. <b>Mount</b> makes the remote a folder you can pick as the destination above.</p>
+<label>Remote</label><select id=rcRemote style="width:auto"></select>
+<label>Remote folder</label><input id=rcPath size=18 value=kirranvr style="width:auto">
+<label>Mode</label><select id=rcMode style="width:auto"><option value=sync>Sync (local cache fallback)</option><option value=mount>Mount</option></select>
+<label>Mountpoint</label><input id=rcMount size=22 value=/mnt/kirranvr-rclone style="width:auto"></div>
+<div class=row><button class=ghost onclick="rcloneTestSelected()">🧪 Test remote</button>
+<button onclick="rcloneConnect()">☁️ Connect / save</button>
+<button class=ghost onclick="rcloneSync()">↻ Sync now</button></div>
+<p class=muted><b>Sync</b> copies recordings in the background; if the remote is down, recording continues to the local cache and sync retries — nothing is lost. <b>Mount</b> makes the remote a folder you can pick as the destination above. ⚙ Configure on a share/folder selects it as the recording destination.</p>
+</div></div>
 <div id=camSettings></div></div>
 <div class=card id=stab-users style=display:none><h3>👥 Users &amp; roles</h3>
 <p class=muted><b>Admin</b> manages cameras, settings, tokens and users. <b>Operator</b> can watch,
@@ -3942,7 +3997,7 @@ Very weak passwords are blocked; Fair is warned but allowed.</p></div>
 <button data-htab=about>⭐ About</button></nav>
 <div class=card id=htab-start><h3>Getting started</h3>
 <p><b>🖥️ System tab:</b> host, version, uptime, CPU/memory/disk graphs, recording status and warnings. In KirraNAS the HDD figures are labelled as the NAS host/pool/share; standalone shows the local disk; a plain container is labelled container filesystem, never a physical HDD.</p>
-<p><b>📁 Destination &amp; ☁️ rclone:</b> Settings → Recording picks local/share/rclone-mount destination with Test + Switch (old recordings preserved). rclone sync keeps a local cache fallback so recording never stops if the remote is down.</p>
+<p><b>☁️ Cloud &amp; Shares:</b> Settings → Recording → Cloud remotes (same experience as KirraBackup &amp; Sync): pick type (SMB/SFTP/WebDAV/S3/B2/Drive/OneDrive/Dropbox/Box/pCloud), enter details, 1️⃣ Test connection, 2️⃣ Add remote — connected remotes and their shares stay in the left panel with Test/Browse/Configure/Edit/Delete. 📁 Browse a share and ⚙ Configure selects that folder as the recording destination (Sync = local cache fallback, recording never stops if the remote is down; Mount = record straight to the mountpoint). Credentials stay in rclone's config file (0600, masked).</p>
 <p><b>🟢🟡🔴 HDD banner:</b> green = healthy, yellow = space getting low (Dismiss hides it for today), red = limit reached and stays until fixed. It shows total/used/free, recordings size, estimated days left and keep-days. Change thresholds in <b>⚙️ Settings → Recording</b>: minimum free GB (red, loop guard deletes oldest first), warn-below GB (yellow) and maximum recordings GB (0 = no cap). The segment currently recording is never deleted; cleanups appear in <b>🔔 Alerts</b>.</p>
 <p class=muted>1) <b>➕ Add camera → 🔍 Discover</b> finds cameras on your network (add other
 subnets like 192.168.22.0/24 if needed). 2) Pick a suggestion, enter the camera username/password
@@ -3976,7 +4031,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.10</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.11</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3988,10 +4043,10 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.10</b></p><ul>
+<p><b>What's new in 0.3.11</b></p><ul>
 <li>🖥️ <b>System tab:</b> host/version/uptime, CPU/memory/disk graphs, camera/recorder status and warnings in one place.</li>
 <li>📁 <b>Recording destination picker:</b> local folder, mounted network share or rclone mount — Test before switching; old recordings are preserved and stay playable.</li>
-<li>☁️ <b>rclone:</b> connect a remote folder by mount or background sync with local cache fallback (recording never stops if the remote is down). Credentials stay in rclone's own config.</li></ul>
+<li>☁️ <b>Cloud &amp; Shares:</b> KirraBackup-style rclone GUI — left Connected Remotes panel, type form, Test/Add, Browse/Configure recording destination, mount or background sync with local cache fallback. Credentials in rclone config (0600, masked).</li></ul>
 <p><b>What's new in 0.3.8</b></p><ul>
 <li>♻️ <b>Storage loop guard + HDD banner:</b> green/yellow/red banner shows disk total/used/free, recordings size, estimated days left and keep-days retention. Yellow can be dismissed, red stays until fixed. Set minimum free GB, yellow-warning GB and maximum recordings GB in Settings → Recording — oldest finished segments delete first, the current recording is never touched, every cleanup is logged in Alerts.</li></ul>
 <p><b>What's new in 0.3.7</b></p>
@@ -4012,7 +4067,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.10</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.11</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d,timeoutMs){const ctl=timeoutMs?new AbortController():null;const t=ctl?setTimeout(()=>ctl.abort(),timeoutMs):null;try{const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined,signal:ctl?ctl.signal:undefined});return await r.json()}finally{if(t)clearTimeout(t)}}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -4064,7 +4119,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.10',appBuild='';
+let appVersion='0.3.11',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -4251,7 +4306,7 @@ function resetUserPass(u){const ov=document.createElement('div');ov.className='d
  if(window.kirraPwHealthAttach)kirraPwHealthAttach(ov);
  pwEl.focus();}
 async function deleteUser(u){if(await confirmDlg('Delete KirraNVR user '+u+'? Recordings and cameras are not affected.'))await userAct({action:'delete',username:u});}
-async function load(){const s=await api('/api/state');window._lastState=s;myRole=s.role||'viewer';renderUsers(s.users||[]);cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
+async function load(){const s=await api('/api/state');window._lastState=s;myRole=s.role||'viewer';renderUsers(s.users||[]);if(!window._remoteFormInit){window._remoteFormInit=1;remoteForm();}cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
  brands=s.brands||[];agentTokens=s.agent_tokens||[];agentPanel=s.agent_panel||{};renderAgentPanel();renderAgentTokens();
  $('#who').textContent=s.user||'';renderNvrs();
  appVersion=s.version||appVersion;appBuild=s.build||'';
@@ -4710,20 +4765,127 @@ async function loadSystem(){const el=$('#sysInfo');const ls=window._lastState||{
  drawGraph('sysMem',h.map(x=>x.mem_pct),'Memory %','#e8b64c');
  drawGraph('sysDisk',h.map(x=>x.free_gb),'Free GB','#6cb6ff');
  renderRclone(r.rclone);$('#destPath').value=r.destination;}
-function renderRclone(rc){if(!rc)return;const el=$('#rcloneInfo');
- el.innerHTML=rc.installed?('rclone installed · remotes: '+esc((rc.remotes||[]).join(', ')||'none yet — run rclone config on the host')+' · state <b>'+esc(rc.state)+'</b> '+esc(rc.message||'')+(rc.last_sync?' · last sync '+esc(rc.last_sync):''))
+let REMOTES=[],REMOTE_SHARES=[],treeOpen={};
+const REMOTE_FIELDS={
+smb:[['host','Server IP/host e.g. 192.0.2.10','text'],['user','Username','text'],['pass','Password','password'],['domain','Domain (optional)','text']],
+sftp:[['host','Server IP/host','text'],['port','Port (22)','text'],['user','Username','text'],['pass','Password','password'],['key_file','Key file path (optional)','text']],
+webdav:[['url','URL https://…','text'],['user','Username','text'],['pass','Password','password'],['vendor','Vendor: other / nextcloud / owncloud','text']],
+s3:[['provider','Provider: AWS / Minio / …','text'],['access_key_id','Access key ID','text'],['secret_access_key','Secret access key','password'],['region','Region e.g. ap-southeast-2','text'],['endpoint','Endpoint (optional)','text']],
+b2:[['account','Account ID / key ID','text'],['key','Application key','password']],
+drive:[],onedrive:[],dropbox:[],box:[],pcloud:[]};
+function remoteForm(){const t=$('#remotetype').value,f=REMOTE_FIELDS[t]||[];
+ $('#remotefields').innerHTML=f.length?f.map(([k,ph,ty])=>ty==='password'
+  ?'<input id="rf_'+k+'" type="password" placeholder="'+esc(ph)+'" autocomplete="off">'
+  :'<input id="rf_'+k+'" placeholder="'+esc(ph)+'" autocomplete="off">').join('')
+  :'<p class="muted">☁ '+esc(t)+' signs in in your browser — no password typed here. Press 2️⃣ ＋ Add remote for the sign-in steps, finish sign-in, then ↻ Refresh + 🔌 Test to list its folders.</p>';
+ pwEyes($('#remotefields'));}
+function remoteData(){const t=$('#remotetype').value,d={};
+ (REMOTE_FIELDS[t]||[]).forEach(([k])=>{const i=document.getElementById('rf_'+k);if(i&&i.value)d[k]=i.value});
+ return{name:$('#remotename').value.trim(),type:t,details:d}}
+function clearRemoteSecrets(){document.querySelectorAll('#remotefields input[type=password]').forEach(i=>i.value='');}
+function light(st){return st==='connected'?'🟢':st==='failed'?'🔴':'⚪';}
+function remoteTree(){const map=new Map();
+ const get=n=>{if(!map.has(n))map.set(n,{name:n,type:'',shares:[],status:''});return map.get(n)};
+ REMOTES.forEach(x=>{const n=typeof x==='string'?x:x.name;if(!n)return;const t=get(n);if(x.type)t.type=x.type;});
+ REMOTE_SHARES.forEach(x=>{const n=x.remote||String(x.path||'').split(':')[0];if(!n)return;
+  const t=get(n);if(x.type&&!t.type)t.type=x.type;
+  if(!t.shares.some(y=>y.path===x.path))t.shares.push({name:x.name||x.path,path:x.path,status:x.status||''});});
+ map.forEach(t=>{t.status=t.shares.some(x=>x.status==='connected')?'connected':t.shares.some(x=>x.status==='failed')?'failed':''});
+ return [...map.values()].sort((a,b)=>a.name.localeCompare(b.name));}
+function treeActs(name,type,path){const p=path||(name+':');
+ return '<div class="treeacts">'
+ +'<button title="Test connection + list shares" onclick="testRemote(\''+esc(name)+'\')">🔌 Test</button>'
+ +'<button title="Browse" onclick="browseRemote(\''+esc(p)+'\')">📁 Browse</button>'
+ +'<button title="Configure recording destination" onclick="configureRemoteDest(\''+esc(p)+'\')">⚙ Configure</button>'
+ +'<button title="Edit remote" onclick="editRemote(\''+esc(name)+'\',\''+esc(type||'')+'\')">✏ Edit</button>'
+ +'<button title="Delete remote (no files deleted)" onclick="deleteRemote(\''+esc(name)+'\')">🗑 Delete</button></div>';}
+function toggleTree(name){treeOpen[name]=!(treeOpen[name]!==false);renderConnectedLeft();}
+function remoteTreeHtml(){const tree=remoteTree();
+ if(!tree.length)return '<p class="muted">None yet — Cloud remotes → Test → ＋ Add remote; it appears here, expand it to see its shares.</p>';
+ return tree.map(t=>{const open=treeOpen[t.name]!==false;
+  const kids=t.shares.length?t.shares.map(x=>
+   '<div><button type="button" class="leftitem" onclick="browseRemote(\''+esc(x.path)+'\')">'+light(x.status)+' 🌐 <b>'+esc(x.name||x.path)+'</b><small>'+esc(x.path)+(x.status?' · '+esc(x.status):'')+'</small></button>'
+   +treeActs(t.name,t.type,x.path)+'</div>').join('')
+   :'<p class="muted">No shares listed yet — 🔌 Test to list them.</p>';
+  return '<div class="treeparent"><div class="treerow">'
+   +'<button type="button" class="treetoggle" title="'+(open?'Minimise':'Maximise')+' '+esc(t.name)+' shares" aria-expanded="'+open+'" onclick="toggleTree(\''+esc(t.name)+'\')">'+(open?'▾':'▸')+'</button>'
+   +'<button type="button" class="leftitem" onclick="browseRemote(\''+esc(t.name)+':\')">'+light(t.status)+' ☁ <b>'+esc(t.name)+':</b>'+(t.type?' <span class="muted">('+esc(t.type)+')</span>':'')
+   +'<small>'+t.shares.length+' share(s)'+(t.status?' · '+esc(t.status):'')+' · '+(open?'minimise ▾':'maximise ▸')+'</small></button></div>'
+   +treeActs(t.name,t.type,t.name+':')
+   +(open?'<div class="treechildren">'+kids+'</div>':'')+'</div>'}).join('');}
+function renderConnectedLeft(){const el=$('#connectedRemotesLeft');if(!el)return;
+ el.innerHTML='<div class="leftsec">☁ Connected remotes ('+remoteTree().length+')</div>'+remoteTreeHtml();}
+function renderRemotesList(){const el=$('#remotesList');if(!el)return;
+ el.innerHTML=REMOTES.length?REMOTES.map(x=>{const n=typeof x==='string'?x:x.name,t=typeof x==='string'?'':(x.type||'');
+  return '<div>☁ <b>'+esc(n)+':</b>'+(t?' <span class="muted">('+esc(t)+')</span>':'')+' — use as <code>'+esc(n)+':path</code>'
+  +(x.source==='remembered'?' <span class="muted">('+(x.shares||0)+' share(s) remembered — 🔌 Test to reconnect, ✏ Edit to re-enter details)</span>':'')
+  +treeActs(n,t,n+':')+'</div>'}).join('')
+  :'No cloud remotes yet — pick a type below, enter its connection details, Test, then Add remote.';}
+function renderRclone(rc){if(!rc)return;
+ REMOTES=rc.remotes||[];REMOTE_SHARES=rc.remote_shares||[];
+ const el=$('#rcloneInfo');
+ el.innerHTML=rc.installed?('rclone installed · state <b>'+esc(rc.state)+'</b> '+esc(rc.message||'')+(rc.last_sync?' · last sync '+esc(rc.last_sync):''))
   :esc(rc.install_hint);
- const sel=$('#rcRemote');const cur=rc.config.remote;
- sel.innerHTML=(rc.remotes||[]).map(x=>'<option'+(x===cur?' selected':'')+'>'+esc(x)+'</option>').join('')
-  +(cur&&!(rc.remotes||[]).includes(cur)?'<option selected>'+esc(cur)+'</option>':'');
- $('#rcEnabled').checked=!!rc.config.enabled;$('#rcPath').value=rc.config.path||'kirranvr';
- $('#rcMode').value=rc.config.mode||'sync';$('#rcMount').value=rc.config.mountpoint||'/mnt/kirranvr-rclone';}
+ const names=REMOTES.map(x=>typeof x==='string'?x:x.name);
+ const sel=$('#rcRemote');const cur=(rc.config||{}).remote||'';
+ sel.innerHTML=names.map(x=>'<option'+(x===cur?' selected':'')+'>'+esc(x)+'</option>').join('')
+  +(cur&&!names.includes(cur)?'<option selected>'+esc(cur)+'</option>':'');
+ $('#rcEnabled').checked=!!(rc.config||{}).enabled;$('#rcPath').value=(rc.config||{}).path||'kirranvr';
+ $('#rcMode').value=(rc.config||{}).mode||'sync';$('#rcMount').value=(rc.config||{}).mountpoint||'/mnt/kirranvr-rclone';
+ renderRemotesList();renderConnectedLeft();}
+async function refreshRemotes(){$('#remotemsg').textContent='🟡 Refreshing remotes…';
+ const r=await api('/api/cameras',{action:'rclone_remotes'});
+ if(r.rclone)renderRclone(r.rclone);
+ $('#remotemsg').textContent=r.message||'';}
+function renderRemoteShares(r){const sh=r.shares||[];
+ $('#remoteshares').innerHTML=sh.length?'<p><b>Shares / folders on this remote</b> — 📁 Browse to select a folder (fills the recording destination):</p>'
+  +sh.map(x=>'<div>🌐 <b>'+esc(x.name)+'</b> <code>'+esc(x.path)+'</code> '
+   +'<button class="ghost" onclick="browseRemote(\''+esc(x.path)+'\')">📁 Browse</button> '
+   +'<button class="ghost" onclick="configureRemoteDest(\''+esc(x.path)+'\')">⚙ Configure recording</button></div>').join(''):'';}
+async function testRemoteForm(){$('#remotemsg').textContent='🟡 Testing connection…';
+ const r=await api('/api/cameras',{action:'rclone_remote_test_form',...remoteData()});
+ $('#remotemsg').innerHTML=esc(r.message||r.error||'');renderRemoteShares(r);if(r.rclone)renderRclone(r.rclone);}
+async function testRemote(name){$('#remotename').value=name;$('#remotemsg').textContent='🟡 Testing '+name+': …';
+ const r=await api('/api/cameras',{action:'rclone_remote_test_form',name});
+ $('#remotemsg').innerHTML=esc(r.message||r.error||'');renderRemoteShares(r);if(r.rclone)renderRclone(r.rclone);}
+async function addRemote(){$('#remotemsg').textContent='🟡 Adding remote…';
+ const r=await api('/api/cameras',{action:'rclone_remote_add',...remoteData()});
+ clearRemoteSecrets();
+ $('#remotemsg').innerHTML=esc(r.message||r.error||'');renderRemoteShares(r);if(r.rclone)renderRclone(r.rclone);}
+function editRemote(name,type){$('#remotename').value=name;
+ if(type&&REMOTE_FIELDS[type])$('#remotetype').value=type;remoteForm();
+ $('#cloudRemotesCard').scrollIntoView({behavior:'smooth'});
+ $('#remotemsg').innerHTML='✏ Editing remote <b>'+esc(name)+':</b> — enter the new connection details, 1️⃣ Test, then 2️⃣ ＋ Add remote to save the edit (same name updates it). Passwords are never shown back.';}
+async function deleteRemote(name){if(!await confirmDlg('Delete rclone remote “'+name+':” and its left-panel shares? No files are deleted.','Delete remote'))return;
+ const r=await api('/api/cameras',{action:'rclone_remote_delete',name});
+ $('#remotemsg').innerHTML=esc(r.message||r.error||'');if(r.rclone)renderRclone(r.rclone);}
+async function browseRemote(path){const box=$('#remoteBrowseBox');
+ box.innerHTML='<div class="card">🟡 Loading '+esc(path)+' …</div>';
+ const r=await api('/api/cameras',{action:'rclone_remote_browse',path});
+ if(!r.ok){box.innerHTML='<div class="card">⚠️ '+esc(r.error||'Browse failed')+'</div>';return;}
+ box.innerHTML='<div class="card"><b>📁 Browse '+esc(r.path)+'</b>'
+  +'<div class="row"><button onclick="configureRemoteDest(\''+esc(r.path)+'\')">✅ Use this folder as recording destination</button>'
+  +(r.parent?'<button class="ghost" onclick="browseRemote(\''+esc(r.parent)+'\')">⬆ Up</button>':'')
+  +'<button class="ghost" onclick="document.getElementById(\'remoteBrowseBox\').innerHTML=\'\'">Cancel</button></div>'
+  +(r.entries||[]).map(e=>'<div class="row"><button class="ghost" style="text-align:left" onclick="browseRemote(\''+esc(e.path)+'\')">📁 '+esc(e.name)+' ›</button>'
+    +'<button class="ghost" onclick="configureRemoteDest(\''+esc(e.path)+'\')">⚙ Configure recording</button></div>').join('')
+  +((r.entries||[]).length?'':'<p class="muted">No sub-folders here — use ✅ above.</p>')+'</div>';
+ box.scrollIntoView({behavior:'smooth'});}
+async function configureRemoteDest(path){const i=path.indexOf(':');if(i<0)return;
+ const remote=path.slice(0,i),folder=path.slice(i+1).replace(/^\/+/,'');
+ $('#rcRemote').value=remote;$('#rcPath').value=folder||'kirranvr';$('#rcEnabled').checked=true;
+ if(!await confirmDlg('Record/sync to '+path+' ? Mode: '+$('#rcMode').value+'. Sync keeps local cache fallback; Mount records straight to the mountpoint. Old recordings are preserved.','Use as recording destination'))return;
+ const r=await api('/api/cameras',{action:'rclone_use_destination',remote,path:folder,
+  mode:$('#rcMode').value,mountpoint:$('#rcMount').value});
+ notify(r);$('#remotemsg').innerHTML=esc(r.message||r.error||'');
+ if(r.rclone)renderRclone(r.rclone);if(r.ok)load();}
 async function destTest(){const r=await api('/api/cameras',{action:'destination_test',path:$('#destPath').value});
  $('#destMsg').textContent=r.message||r.error||'';notify(r);}
 async function destSwitch(){if(!await confirmDlg('Switch recording destination to '+$('#destPath').value+'? Old recordings are preserved and stay playable.','Switch destination'))return;
  const r=await api('/api/cameras',{action:'destination_switch',path:$('#destPath').value});
  $('#destMsg').textContent=r.message||r.error||'';notify(r);if(r.ok){$('#storage').value=$('#destPath').value;load();}}
-async function rcloneTest(){const r=await api('/api/cameras',{action:'rclone_test',remote:$('#rcRemote').value,path:$('#rcPath').value});notify(r);}
+async function rcloneTestSelected(){const r=await api('/api/cameras',{action:'rclone_test',remote:$('#rcRemote').value,path:$('#rcPath').value});
+ notify(r);$('#remotemsg').innerHTML=esc(r.message||r.error||'');renderRemoteShares(r);if(r.rclone)renderRclone(r.rclone);}
 async function rcloneConnect(){const r=await api('/api/cameras',{action:'rclone_connect',
  enabled:$('#rcEnabled').checked?'1':'0',remote:$('#rcRemote').value,path:$('#rcPath').value,
  mode:$('#rcMode').value,mountpoint:$('#rcMount').value});notify(r);if(r.rclone)renderRclone(r.rclone);}
@@ -5361,6 +5523,265 @@ def rclone_cfg(cfg=None):
             "mountpoint":str(raw.get("mountpoint","/mnt/kirranvr-rclone"))[:200],
             "cache_dir":str(raw.get("cache_dir",""))[:200]}
 
+# --- rclone remotes: type-specific connection details, test, share list ---
+# Adapted from KirraBackup & Sync Cloud & Shares (same KirraSyncAU code,
+# Rasel 30 Dec 2026: "use same code, adapt only NVR destination binding").
+# Credentials live ONLY in rclone's own config file (0600, obscured);
+# KirraNVR config/audit/API never carry secret values.
+REMOTE_TYPES = {
+ "smb":    [("host","Server IP/host",1),("user","Username",0),("pass","Password",0),("domain","Domain (optional)",0)],
+ "sftp":   [("host","Server IP/host",1),("port","Port (22)",0),("user","Username",1),("pass","Password",0),("key_file","Key file path (optional)",0)],
+ "webdav": [("url","URL https://…",1),("user","Username",0),("pass","Password",0),("vendor","Vendor (other/nextcloud/owncloud)",0)],
+ "s3":     [("provider","Provider (AWS/Minio/…)",0),("access_key_id","Access key ID",1),("secret_access_key","Secret access key",1),("region","Region",0),("endpoint","Endpoint (optional)",0)],
+ "b2":     [("account","Account ID / key ID",1),("key","Application key",1)],
+ "drive":  [("client_id","Client ID (optional)",0),("client_secret","Client secret (optional)",0)],
+ "onedrive":[("client_id","Client ID (optional)",0),("client_secret","Client secret (optional)",0)],
+ "dropbox":[("client_id","Client ID (optional)",0),("client_secret","Client secret (optional)",0)],
+ "box":    [("client_id","Client ID (optional)",0),("client_secret","Client secret (optional)",0)],
+ "pcloud": [("client_id","Client ID (optional)",0),("client_secret","Client secret (optional)",0)],
+}
+OAUTH_TYPES = {"drive","onedrive","dropbox","box","pcloud"}
+OBSCURE_KEYS = {"pass","secret_access_key","key","client_secret"}
+
+def _rclone_run(args, timeout=25):
+    exe = shutil.which("rclone")
+    return subprocess.run([exe]+args, capture_output=True, text=True, timeout=timeout)
+
+def _secure_rclone_config():
+    """rclone config holds obscured credentials: keep it 0600."""
+    exe = shutil.which("rclone")
+    if not exe: return ""
+    try:
+        out = _rclone_run(["config","file"], timeout=10)
+        lines = [l.strip() for l in (out.stdout or "").splitlines() if l.strip()]
+        path = lines[-1] if lines else ""
+        if path and Path(path).is_file():
+            try: os.chmod(path, 0o600)
+            except OSError: pass
+        return path
+    except Exception:
+        return ""
+
+def _rclone_remote_names():
+    if not shutil.which("rclone"): return []
+    try:
+        out = _rclone_run(["listremotes"], timeout=10)
+        return [x.rstrip(":") for x in out.stdout.splitlines() if x.strip()]
+    except Exception:
+        return []
+
+def _remote_types():
+    if not shutil.which("rclone"): return {}
+    try:
+        out = _rclone_run(["config","dump"], timeout=15)
+        dump = json.loads(out.stdout or "{}")
+        return {k: (v or {}).get("type","") for k,v in dump.items()}
+    except Exception:
+        return {r: "" for r in _rclone_remote_names()}
+
+def _remote_pairs(typ, details):
+    spec = REMOTE_TYPES.get(typ)
+    if spec is None: return None, f"Unknown remote type {typ}."
+    details = details or {}; pairs = []
+    for key, label, required in spec:
+        val = str(details.get(key,"") or "").strip()
+        if required and not val:
+            return None, f"{typ.upper()} needs: {label}. Fill the connection details for the selected type, then Test connection."
+        if val: pairs.append((key, val))
+    if typ == "webdav" and not any(k=="vendor" for k,_ in pairs):
+        pairs.append(("vendor","other"))
+    if typ == "s3" and not any(k=="provider" for k,_ in pairs):
+        pairs.append(("provider","AWS"))
+    return pairs, ""
+
+def _obscure(val):
+    out = _rclone_run(["obscure", val], timeout=10)
+    return out.stdout.strip() if out.returncode==0 and out.stdout.strip() else val
+
+def _config_create(name, typ, pairs, update=False):
+    args = []
+    for k,v in pairs:
+        args += [k, _obscure(v) if k in OBSCURE_KEYS else v]
+    cmd = ["config","update" if update else "create",name] + ([] if update else [typ]) + args + ["--non-interactive"]
+    out = _rclone_run(cmd, timeout=30)
+    _secure_rclone_config()
+    return out
+
+def _list_remote(name):
+    """Test a configured remote and list top-level shares/folders.
+    For SMB the top level IS the share list."""
+    if not shutil.which("rclone"): return False, "rclone not found on this host.", []
+    try:
+        out = _rclone_run(["lsjson", name+":", "--dirs-only", "--max-depth","1"], timeout=25)
+    except Exception as e:
+        return False, f"Remote {name}: did not answer — {e}", []
+    if out.returncode != 0:
+        err = (out.stderr or out.stdout or "").strip().splitlines()
+        return False, f"🔴 Connection failed for {name}: — check host/username/password. " + (err[-1][:200] if err else ""), []
+    try: items = json.loads(out.stdout or "[]")
+    except Exception: items = []
+    shares = [{"name":i["Name"],"path":f"{name}:{i['Name']}"} for i in items if i.get("IsDir")][:200]
+    what = "share(s)" if _remote_types().get(name)=="smb" else "folder(s)"
+    return True, f"🟢 Connected to {name}: — {len(shares)} {what} visible. Pick one with 📁 Browse to select a folder.", shares
+
+def _test_remote_details(name, typ, details):
+    """Test BEFORE saving via a throwaway temp remote, then delete it."""
+    if not shutil.which("rclone"):
+        return False, "rclone not found on this host — install rclone first.", []
+    if typ in OAUTH_TYPES:
+        return False, f"{typ} signs in in the browser (OAuth) — press ＋ Add remote for sign-in steps, then ↻ Refresh + 🔌 Test to list folders.", []
+    pairs, err = _remote_pairs(typ, details)
+    if err: return False, err, []
+    if not pairs:
+        if name and name in _rclone_remote_names(): return _list_remote(name)
+        return False, "Enter the connection details for the selected type first, then Test connection.", []
+    tmp = "kirra-test-" + secrets.token_hex(4)
+    try:
+        out = _config_create(tmp, typ, pairs)
+        if out.returncode != 0:
+            return False, "rclone rejected the details: " + (out.stderr or "").strip()[:200], []
+        ok, msg, shares = _list_remote(tmp)
+        shares = [{"name":sh["name"],"path":f"{name or tmp}:{sh['name']}"} for sh in shares]
+        msg = msg.replace(tmp+":", (name or "remote")+":")
+        if ok: msg += " Test only — press ＋ Add remote to save it."
+        return ok, msg, shares
+    finally:
+        try: _rclone_run(["config","delete",tmp], timeout=15)
+        except Exception: pass
+        _secure_rclone_config()
+
+def _saved_remotes(configured, types, remote_shares):
+    remotes = [{"name":n,"type":types.get(n,""),"source":"rclone"} for n in configured]
+    seen = {r["name"] for r in remotes}
+    for sh in remote_shares or []:
+        n = sh.get("remote")
+        if n and n not in seen:
+            seen.add(n)
+            remotes.append({"name":n,"type":sh.get("type",""),"source":"remembered",
+                            "shares":sum(1 for x in remote_shares if x.get("remote")==n)})
+    return remotes
+
+def _remember_remote_shares(cfg, name, typ, shares, ok=True):
+    """Persist connected shares for the left panel (no secrets)."""
+    if not name: return
+    items = [{"remote":name,"type":typ or "","name":sh.get("name") or name,
+              "path":sh.get("path") or f"{name}:",
+              "status":"connected" if ok else "failed",
+              "last_seen":time.strftime("%Y-%m-%d %H:%M:%S")}
+             for sh in (shares or [])]
+    if not items:
+        items = [{"remote":name,"type":typ or "","name":name,"path":name+":",
+                  "status":"connected" if ok else "failed",
+                  "last_seen":time.strftime("%Y-%m-%d %H:%M:%S")}]
+    kept = [x for x in cfg.get("remote_shares",[]) if x.get("remote") != name]
+    cfg["remote_shares"] = kept + items
+    save_config(cfg)
+
+def _clean_remote_name(name):
+    return re.sub(r"[^A-Za-z0-9_-]","",str(name or ""))[:80]
+
+def rclone_remote_test_form(cfg, data):
+    name = _clean_remote_name(data.get("name",""))
+    typ = data.get("type",""); details = data.get("details") or {}
+    if any(str(v).strip() for v in details.values()):
+        ok, msg, shares = _test_remote_details(name, typ, details)
+    elif name in _rclone_remote_names():
+        ok, msg, shares = _list_remote(name)
+    else:
+        ok, msg, shares = _test_remote_details(name, typ, details)
+    if ok and name in _rclone_remote_names():
+        _remember_remote_shares(cfg, name, _remote_types().get(name, typ), shares)
+    _RCLONE_CACHE["t"] = 0
+    return {"ok":ok,"message":msg,"shares":shares,"rclone":rclone_status(cfg)}
+
+def rclone_remote_add(cfg, data):
+    name = _clean_remote_name(data.get("name","")); typ = data.get("type","drive")
+    details = data.get("details") or {}
+    if not name:
+        return {"ok":False,"shares":[],"message":"Enter a remote name e.g. ip3 or gdrive.","rclone":rclone_status(cfg)}
+    if typ not in REMOTE_TYPES:
+        return {"ok":False,"shares":[],"message":f"Unknown remote type {typ}.","rclone":rclone_status(cfg)}
+    if not shutil.which("rclone"):
+        return {"ok":False,"shares":[],"message":"rclone not found on this host — install rclone first, then add the remote.","rclone":rclone_status(cfg)}
+    existing = _remote_types()
+    has_details = any(str(v).strip() for v in details.values())
+    if name in existing and not has_details:
+        ok, msg, shares = _list_remote(name)
+        _remember_remote_shares(cfg, name, existing.get(name) or typ, shares, ok)
+        _RCLONE_CACHE["t"] = 0
+        return {"ok":ok,"shares":shares,"rclone":rclone_status(cfg),
+                "message":f"Remote {name}: ({existing.get(name) or typ}) already configured — visible in the left panel. " + msg}
+    if typ in OAUTH_TYPES and not has_details:
+        return {"ok":False,"shares":[],"rclone":rclone_status(cfg),
+                "message":f"{typ} needs browser sign-in (OAuth), which a headless NVR cannot do for you. On the KirraNVR host run: rclone config create {name} {typ} — finish sign-in, then press ↻ Refresh remotes and 🔌 Test; its folders will list here with 📁 Browse."}
+    pairs, err = _remote_pairs(typ, details)
+    if err:
+        return {"ok":False,"shares":[],"message":err,"rclone":rclone_status(cfg)}
+    if name in existing and existing.get(name) and existing[name] != typ:
+        try: _rclone_run(["config","delete",name], timeout=15)
+        except Exception: pass
+        existing.pop(name, None)
+    out = _config_create(name, typ, pairs, update=name in existing)
+    if out.returncode != 0:
+        return {"ok":False,"shares":[],"rclone":rclone_status(cfg),
+                "message":"rclone could not save the remote: " + (out.stderr or "").strip()[:200]}
+    ok, msg, shares = _list_remote(name)
+    _remember_remote_shares(cfg, name, typ, shares, ok)
+    audit_log(cfg, "rclone_remote_" + ("update" if name in existing else "add"),
+              {"remote":name,"type":typ})  # details/secrets never logged
+    save_config(cfg); _RCLONE_CACHE["t"] = 0
+    return {"ok":ok,"shares":shares,"rclone":rclone_status(cfg),
+            "message":(f"🟢 Remote {name}: saved. " if ok else f"Remote {name}: saved but test failed. ") + msg}
+
+def rclone_remote_delete(cfg, name):
+    name = _clean_remote_name(name)
+    if not name:
+        return {"ok":False,"message":"Pick a remote to delete.","rclone":rclone_status(cfg)}
+    if shutil.which("rclone") and name in _rclone_remote_names():
+        try: _rclone_run(["config","delete",name], timeout=15)
+        except Exception: pass
+        _secure_rclone_config()
+    cfg["remote_shares"] = [x for x in cfg.get("remote_shares",[]) if x.get("remote") != name]
+    rc = rclone_cfg(cfg)
+    if rc["remote"] == name:
+        _rclone_stop()
+        cfg["rclone"] = {**rc,"enabled":False,"remote":""}
+    audit_log(cfg,"rclone_remote_delete",{"remote":name}); save_config(cfg)
+    _RCLONE_CACHE["t"] = 0
+    return {"ok":True,"rclone":rclone_status(cfg),
+            "message":f"Remote {name}: deleted. No files were deleted."}
+
+def rclone_remote_browse(cfg, path):
+    path = str(path or "").strip()
+    m = re.match(r"^([A-Za-z0-9_-]+):(.*)$", path)
+    if not m or m.group(1) not in _rclone_remote_names():
+        return {"ok":False,"error":"Pick a saved remote first (left panel 📁 Browse)."}
+    name, rest = m.group(1), m.group(2).strip("/")
+    full = f"{name}:{rest}" if rest else f"{name}:"
+    try:
+        out = _rclone_run(["lsjson", full, "--dirs-only", "--max-depth","1"], timeout=25)
+    except Exception as e:
+        return {"ok":False,"error":f"rclone browse failed: {e}"}
+    if out.returncode != 0:
+        return {"ok":False,"error":"rclone could not list " + full + ": " + ((out.stderr or "").strip()[:200] or "check the remote sign-in")}
+    try: items = json.loads(out.stdout or "[]")
+    except Exception: items = []
+    base = full if full.endswith(":") else full + "/"
+    entries = [{"name":i["Name"],"path":base+i["Name"]} for i in items if i.get("IsDir")][:500]
+    parent = f"{name}:" + rest.rsplit("/",1)[0] if "/" in rest else (f"{name}:" if rest else "")
+    return {"ok":True,"path":full,"parent":parent,"entries":entries}
+
+def rclone_use_destination(cfg, data):
+    """NVR destination binding for a browsed remote folder: sync mode
+    records locally (cache fallback) and copies to remote:path; mount
+    mode mounts it and switches the recording destination there."""
+    remote = _clean_remote_name(data.get("remote",""))
+    folder = str(data.get("path","") or "").strip("/")
+    return rclone_connect(cfg, {"enabled":"1","remote":remote,
+        "path":folder or "kirranvr","mode":data.get("mode","sync"),
+        "mountpoint":data.get("mountpoint","/mnt/kirranvr-rclone")})
+
+
 def rclone_status(cfg=None):
     cfg = cfg or load_config(); rc = rclone_cfg(cfg)
     exe = shutil.which("rclone")
@@ -5374,12 +5795,15 @@ def rclone_status(cfg=None):
         except Exception: _RCLONE_CACHE["t"]=time.time()
     proc = _RCLONE_PROC.get("proc")
     mounted = bool(proc and proc.poll() is None)
-    return {"installed":bool(exe), "remotes":remotes, "config":rc,
+    detailed = _saved_remotes(remotes, _remote_types() if exe else {},
+                              cfg.get("remote_shares",[]))
+    return {"installed":bool(exe), "remotes":detailed, "remote_names":remotes,
+            "remote_shares":cfg.get("remote_shares",[]), "config":rc,
             "state":"mounted" if mounted else _RCLONE_PROC.get("state","off"),
             "message":_RCLONE_PROC.get("message",""),
             "last_sync":_RCLONE_PROC.get("last_sync",""),
             "install_hint":"" if exe else
-              "rclone is not installed on this host. Install it (apt install rclone / rclone.org), run `rclone config` once to connect your cloud/share, then pick the remote here. KirraNVR never sees your cloud password."}
+              "rclone is not installed on this host. Install it (apt install rclone / rclone.org), then add your cloud/share in Settings → Recording → Cloud remotes. Credentials stay in rclone config (0600)."}
 
 def rclone_test(cfg=None, remote="", path=""):
     cfg = cfg or load_config(); rc = rclone_cfg(cfg)
@@ -5396,8 +5820,12 @@ def rclone_test(cfg=None, remote="", path=""):
     except subprocess.TimeoutExpired:
         return {"ok":False,"error":f"rclone remote {remote}: timed out — check network/credentials in `rclone config`."}
     if out.returncode != 0:
-        return {"ok":False,"error":f"Cannot reach {remote}:{path} — {(out.stderr or out.stdout).strip()[:200]}"}
-    return {"ok":True,"message":f"✅ rclone {remote}:{path} reachable in {time.time()-t0:.1f}s.",
+        return {"ok":False,"error":f"Cannot reach {remote}:{path} — {(out.stderr or out.stdout).strip()[:200]}",
+                "message":f"🔴 Cannot reach {remote}:{path} — check host/username/password.","shares":[]}
+    ok, msg, shares = _list_remote(remote)
+    if ok: _remember_remote_shares(cfg, remote, _remote_types().get(remote,""), shares)
+    return {"ok":True,"message":f"✅ rclone {remote}:{path} reachable in {time.time()-t0:.1f}s. " + msg,
+            "shares":shares,"rclone":rclone_status(cfg),
             "folders":len([l for l in out.stdout.splitlines() if l.strip()])}
 
 def rclone_connect(cfg, data):
@@ -5423,6 +5851,10 @@ def rclone_connect(cfg, data):
                 "rclone":rclone_status(cfg)}
     if rc["mode"] == "mount":
         r = _rclone_mount(cfg, rc)
+        if r.get("ok"):
+            sw = destination_switch(cfg, rc["mountpoint"])
+            if sw.get("ok"): r["message"] += " " + sw["message"]
+            else: r["message"] += " ⚠️ Mounted, but destination switch failed: " + sw.get("error","")
         return {**r, "rclone":rclone_status(cfg)}
     r = rclone_sync_now(cfg)
     return {"ok":True,"message":"✅ rclone sync connected. "+r["message"],

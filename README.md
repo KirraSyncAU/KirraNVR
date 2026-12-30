@@ -119,9 +119,16 @@ LAN claiming admin on an existing install.
 - **🖥️ System tab** — mode (KirraNAS pool/share vs standalone local vs
   container-labelled), host/version/uptime, CPU/memory/disk graphs,
   recorder status and warnings.
-- **📁 Destination picker + ☁️ rclone** — test/switch recording folder
-  (local, mounted SMB/NFS share, rclone mount) preserving old recordings;
-  rclone mount or sync with local cache fallback.
+- **☁️ Cloud & Shares (rclone)** — same GUI experience as KirraBackup &
+  Sync: left submenu + Connected Remotes tree (Test/Browse/Configure/
+  Edit/Delete per remote and per share), right Cloud remotes form
+  (SMB/SFTP/WebDAV/S3/B2/Drive/OneDrive/Dropbox/Box/pCloud, Test
+  connection → Add remote → Refresh). Browse a share and Configure
+  selects it as the recording destination; Sync keeps a local cache
+  fallback (recording never stops if the remote is down), Mount records
+  straight to the mountpoint. Credentials only in rclone's config file
+  (0600, obscured/masked). Destination picker also test/switches local
+  or mounted SMB/NFS folders, preserving old recordings.
 - **⚙️ Graphical configuration** — storage, retention slider, per-camera
   record mode and detection toggles, alerts webhook/email.
 - **🔐 KirraNAS login** — "Continue with KirraNAS" SSO / gatekeeper when
