@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.13"
+VERSION = "0.3.14"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 # Windows Desktop Agent BuildKit, bundled with the app and served from
 # Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
@@ -3205,7 +3205,7 @@ def storage_guard_cfg(cfg=None):
             "warn_free_gb": _gb("warn_free_gb", 100000.0),
             "max_recordings_gb": _gb("max_recordings_gb", 1000000.0)}
 
-def _recording_segments(cfg, now=None):
+def _recording_segments_uncached(cfg, now=None):
     """All recording segments oldest-first with current ones flagged.
     Current = newest segment of a running recorder, or anything written
     in the last 2 minutes. Summary exports are never segments."""
@@ -3230,6 +3230,14 @@ def _recording_segments(cfg, now=None):
                         "current": str(f) in current or now-st.st_mtime < 120})
     out.sort(key=lambda s:(s["mtime"], str(s["path"])))
     return out
+
+def _recording_segments(cfg, now=None):
+    """Cached 45s: rglob+stat over a big share must never block System."""
+    now = now or time.time(); key = str(cfg.get("storage_path","/srv/kirranvr"))
+    if _SEGMENTS_CACHE["key"]==key and now-_SEGMENTS_CACHE["t"]<45:
+        return list(_SEGMENTS_CACHE["data"])
+    data=_recording_segments_uncached(cfg,now)
+    _SEGMENTS_CACHE.update(t=now,key=key,data=list(data)); return data
 
 def storage_status(cfg=None, now=None):
     cfg = cfg or load_config(); now = now or time.time()
@@ -3925,7 +3933,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 @media(max-width:820px){.cloudWrap{grid-template-columns:1fr}.cloudRight .pathrow{grid-template-columns:1fr}}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.13</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.14</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -4248,7 +4256,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.13</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.14</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -4286,7 +4294,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.13</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.14</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d,timeoutMs){const ctl=timeoutMs?new AbortController():null;const t=ctl?setTimeout(()=>ctl.abort(),timeoutMs):null;try{const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined,signal:ctl?ctl.signal:undefined});return await r.json()}finally{if(t)clearTimeout(t)}}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -4338,7 +4346,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.13',appBuild='';
+let appVersion='0.3.14',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -4966,12 +4974,12 @@ function drawGraph(id,vals,label,color){const c=document.getElementById(id);if(!
   i?x.lineTo(px,py):x.moveTo(px,py);});x.stroke();
  x.fillText('now '+vals[vals.length-1]+' · max '+mx,6,c.height-0+0);}
 async function loadSystem(){const el=$('#sysInfo');const ls=window._lastState||{};const st0=ls.storage_status;
- if(st0&&!window._sysLoaded)el.innerHTML='<b>KirraNVR '+esc(ls.version||appVersion)+'</b> · 💽 '+esc((st0.deployment||{}).hdd_label||'HDD')+': <b>'+fmtGb(st0.disk_free_bytes)+' free</b> / '+fmtGb(st0.disk_total_bytes)+' · 🎞️ Recordings '+fmtGb(st0.recordings_bytes)+' · Keep '+st0.retention_days+' days<br><span class=muted>Loading full system details…</span>';
- let r;try{r=await api('/api/system',null,8000);}catch(e){el.innerHTML='⚠️ System details timed out or could not load. Basic storage above is still correct. <button class=ghost onclick=loadSystem()>↻ Retry</button>';return;}
+ if(st0&&!window._sysLoaded)el.innerHTML='<b>KirraNVR '+esc(ls.version||appVersion)+'</b> · 💽 '+esc((st0.deployment||{}).hdd_label||'HDD')+': <b>'+fmtGb(st0.disk_free_bytes)+' free</b> / '+fmtGb(st0.disk_total_bytes)+' · 🎞️ Recordings '+fmtGb(st0.recordings_bytes)+' · Keep '+st0.retention_days+' days<br><span class=muted>Updating system details…</span>';
+ let r;try{r=await api('/api/system',null,5000);}catch(e){el.innerHTML='⚠️ System details timed out or could not load. Basic storage above is still correct. <button class=ghost onclick=loadSystem()>↻ Retry</button>';return;}
  if(!r.ok){el.innerHTML=esc(r.error||'Admin only.')+' <button class=ghost onclick=loadSystem()>↻ Retry</button>';return;}
  window._sysLoaded=1;
  const st=r.storage,dep=r.deployment||{};
- el.innerHTML='<b>'+esc(dep.label||'')+'</b> · '+esc(dep.hdd_label||'')+'<br><span class=muted>'+esc(dep.note||'')+'</span>'
+ el.innerHTML='<span class=muted>Updated '+new Date((r.updated_at||Date.now()/1000)*1000).toLocaleTimeString()+(r.updating?' · Updating…':'')+'</span><br>' + '<b>'+esc(dep.label||'')+'</b> · '+esc(dep.hdd_label||'')+'<br><span class=muted>'+esc(dep.note||'')+'</span>'
  +'<br>KirraNVR <b>'+esc(r.version)+'</b>'+(r.build?' build '+esc(r.build):'')+' · Host <b>'+esc(r.hostname)+'</b> ('+esc((r.ips||[]).join(', '))+') · '+esc(r.platform)+' · Python '+esc(r.python)
  +'<br>Uptime '+Math.floor(r.uptime_s/3600)+'h '+Math.floor(r.uptime_s%3600/60)+'m · CPU load '+r.load1+' on '+r.cpus+' cores ('+r.sample.cpu_pct+'%) · Memory '+fmtGb(r.mem_total_bytes-r.mem_available_bytes)+' / '+fmtGb(r.mem_total_bytes)
  +'<br>💽 '+esc(dep.hdd_label||'HDD')+': '+fmtGb(st.disk_used_bytes)+' used / '+fmtGb(st.disk_total_bytes)+' · <b>'+fmtGb(st.disk_free_bytes)+' free</b> · 🎞️ Recordings '+fmtGb(st.recordings_bytes)+' · Est. '+(st.est_days_left==null?'—':st.est_days_left)+' days · Keep '+st.retention_days+' days'
@@ -5715,6 +5723,9 @@ _RCLONE_PROC = {"proc":None, "state":"off", "message":"", "last_sync":""}
 _RCLONE_CACHE = {"t":0,"remotes":[]}
 _FFMPEG_CACHE = {"t":0,"version":""}
 _IPS_CACHE = {"t":0,"ips":[]}
+_SYSTEM_CACHE = {"t":0,"data":None,"refreshing":False}
+_SEGMENTS_CACHE = {"t":0,"key":"","data":[]}
+_REMOTE_TYPES_CACHE = {"t":0,"data":{}}
 
 def _mem_info():
     total = avail = 0
@@ -5797,13 +5808,15 @@ def _rclone_remote_names():
         return []
 
 def _remote_types():
+    if time.time()-_REMOTE_TYPES_CACHE["t"]<60: return dict(_REMOTE_TYPES_CACHE["data"])
     if not shutil.which("rclone"): return {}
     try:
-        out = _rclone_run(["config","dump"], timeout=15)
+        out = _rclone_run(["config","dump"], timeout=2)
         dump = json.loads(out.stdout or "{}")
-        return {k: (v or {}).get("type","") for k,v in dump.items()}
+        data={k: (v or {}).get("type","") for k,v in dump.items()}
+        _REMOTE_TYPES_CACHE.update(t=time.time(),data=data); return data
     except Exception:
-        return {r: "" for r in _rclone_remote_names()}
+        return dict(_REMOTE_TYPES_CACHE["data"])
 
 def _remote_pairs(typ, details):
     spec = REMOTE_TYPES.get(typ)
@@ -5917,7 +5930,7 @@ def rclone_remote_test_form(cfg, data):
         ok, msg, shares = _test_remote_details(name, typ, details)
     if ok and name in _rclone_remote_names():
         _remember_remote_shares(cfg, name, _remote_types().get(name, typ), shares)
-    _RCLONE_CACHE["t"] = 0
+    _RCLONE_CACHE["t"] = 0; _REMOTE_TYPES_CACHE["t"]=0
     return {"ok":ok,"message":msg,"shares":shares,"rclone":rclone_status(cfg)}
 
 def rclone_remote_add(cfg, data):
@@ -5934,7 +5947,7 @@ def rclone_remote_add(cfg, data):
     if name in existing and not has_details:
         ok, msg, shares = _list_remote(name)
         _remember_remote_shares(cfg, name, existing.get(name) or typ, shares, ok)
-        _RCLONE_CACHE["t"] = 0
+        _RCLONE_CACHE["t"] = 0; _REMOTE_TYPES_CACHE["t"]=0
         return {"ok":ok,"shares":shares,"rclone":rclone_status(cfg),
                 "message":f"Remote {name}: ({existing.get(name) or typ}) already configured — visible in the left panel. " + msg}
     if typ in OAUTH_TYPES and not has_details:
@@ -5955,7 +5968,7 @@ def rclone_remote_add(cfg, data):
     _remember_remote_shares(cfg, name, typ, shares, ok)
     audit_log(cfg, "rclone_remote_" + ("update" if name in existing else "add"),
               {"remote":name,"type":typ})  # details/secrets never logged
-    save_config(cfg); _RCLONE_CACHE["t"] = 0
+    save_config(cfg); _RCLONE_CACHE["t"] = 0; _REMOTE_TYPES_CACHE["t"]=0
     return {"ok":ok,"shares":shares,"rclone":rclone_status(cfg),
             "message":(f"🟢 Remote {name}: saved. " if ok else f"Remote {name}: saved but test failed. ") + msg}
 
@@ -5973,7 +5986,7 @@ def rclone_remote_delete(cfg, name):
         _rclone_stop()
         cfg["rclone"] = {**rc,"enabled":False,"remote":""}
     audit_log(cfg,"rclone_remote_delete",{"remote":name}); save_config(cfg)
-    _RCLONE_CACHE["t"] = 0
+    _RCLONE_CACHE["t"] = 0; _REMOTE_TYPES_CACHE["t"]=0
     return {"ok":True,"rclone":rclone_status(cfg),
             "message":f"Remote {name}: deleted. No files were deleted."}
 
@@ -6173,7 +6186,7 @@ def destination_switch(cfg, path):
     return {"ok":True,"storage":storage_status(cfg),
             "message":f"✅ Recording destination switched to {new}. {restarted} recorder(s) restarted. Old recordings preserved at {old} and still playable."}
 
-def system_info(cfg=None):
+def _system_info_uncached(cfg=None):
     cfg = cfg or load_config()
     st = storage_status(cfg); sample = system_sample(cfg, st)
     total, avail = _mem_info()
@@ -6220,6 +6233,26 @@ def system_info(cfg=None):
             "recorder_errors":errors,"ffmpeg":ffver or ("installed" if ffmpeg else ""),
             "ips":ips,"rclone":rc,"warnings":warnings,
             "alerts":alerts_list(cfg)[-10:]}
+
+def system_info(cfg=None, force=False):
+    """Instant: serve 45s cache; stale data returns immediately while a
+    background thread refreshes (no rclone/du/share scan on request)."""
+    now=time.time(); data=_SYSTEM_CACHE["data"]
+    if data is not None and not force:
+        if now-_SYSTEM_CACHE["t"]>=45 and not _SYSTEM_CACHE["refreshing"]:
+            _SYSTEM_CACHE["refreshing"]=True
+            def _refresh():
+                try:
+                    fresh=_system_info_uncached(cfg)
+                    _SYSTEM_CACHE.update(t=time.time(),data=fresh)
+                except Exception: pass
+                finally: _SYSTEM_CACHE["refreshing"]=False
+            threading.Thread(target=_refresh,daemon=True).start()
+        return {**data,"cached":True,"updated_at":_SYSTEM_CACHE["t"],
+                "updating":bool(_SYSTEM_CACHE["refreshing"])}
+    fresh=_system_info_uncached(cfg)
+    _SYSTEM_CACHE.update(t=time.time(),data=fresh,refreshing=False)
+    return {**fresh,"cached":False,"updated_at":_SYSTEM_CACHE["t"],"updating":False}
 
 BROWSE_ROOTS=("/srv","/mnt","/home")
 def browse_dirs(path=""):

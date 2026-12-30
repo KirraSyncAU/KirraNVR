@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.14 — System instant load (30 Dec 2026)
+- System tab renders instantly from cache, async refresh, Updating timestamp; /api/system 45s stale-while-revalidate, recording scan + rclone types cached, 2s subprocess timeouts, graphs in memory.
+
 ## 0.3.13 — Browser icon / favicon (30 Dec 2026)
 - 🎥 **Tab icon fixed (Rasel screenshot: generic globe):** KirraNVR now serves its own camera icon at `/favicon.ico` (16/32/48), `/favicon.svg`, `/favicon-32.png`, `/favicon-16.png` and `/apple-touch-icon.png` (180), embedded in `app.py` so single-file installs work, linked cache-busted (`?v=0.3.13`) from the main, login and setup pages; Desktop Agent Configure page and docs site get the same icon. Hard-refresh once after updating if the old globe is cached.
 

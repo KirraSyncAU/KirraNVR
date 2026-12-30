@@ -73,7 +73,7 @@ class RcloneCloudGuiTests(unittest.TestCase):
                        "deleteRemote", "testRemoteForm", "addRemote",
                        "KirraBackup &amp; Sync"):
             self.assertIn(needle, html, needle)
-        self.assertEqual(app.VERSION, "0.3.13")
+        self.assertEqual(app.VERSION, "0.3.14")
 
     def test_test_before_save_uses_temp_remote_and_obscures(self):
         r = app.rclone_remote_test_form(self.cfg, {

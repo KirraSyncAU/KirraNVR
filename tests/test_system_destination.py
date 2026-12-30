@@ -50,7 +50,7 @@ class SystemDestinationTests(unittest.TestCase):
         for k in ("version","hostname","uptime_s","history","storage",
                   "warnings","rclone","deployment","destination"):
             self.assertIn(k, info)
-        self.assertEqual(info["version"],"0.3.13")
+        self.assertEqual(info["version"],"0.3.14")
         self.assertTrue(info["history"])
 
     def test_rclone_status_test_and_fallback(self):
@@ -77,7 +77,7 @@ if __name__ == "__main__":
 class SystemLoadingFixTests(unittest.TestCase):
     def test_loadsystem_timeout_retry_and_instant_basic(self):
         html = app.PAGE
-        for needle in ("AbortController","api('/api/system',null,8000)",
+        for needle in ("AbortController","api('/api/system',null,5000)",
                        "System details timed out","↻ Retry","_lastState"):
             self.assertIn(needle, html)
     def test_system_info_fast_no_write_probe(self):
