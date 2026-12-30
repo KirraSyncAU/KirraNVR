@@ -1383,19 +1383,58 @@ def record_sso_user(cfg, username, role, groups=None):
         "groups":sorted({str(g) for g in (groups or [])}),
         "last_seen":time.strftime("%Y-%m-%d %H:%M:%S")}
     return cfg["sso_users"][key]
-def public_users(cfg):
-    own=[{"username":canonical_username(k),"display_name":v.get("display_name",""),
+# User source labelling standard (Rasel 30 Dec 2026, all Kirra apps):
+# every user row says where the account lives — "kirranas-sso"
+# (KirraNAS SSO: identity/password/role/ACL managed in KirraNAS, never
+# editable here), "app-only" (this app's own login: editable here) or
+# "host-pam" (host Linux/PAM account: managed on the host, not here).
+# Same username may appear once per source; that is the point — an
+# admin must be able to tell an SSO user from an app-only user.
+USER_SOURCES={
+ "kirranas-sso":{"label":"KirraNAS SSO","managed_by":"KirraNAS",
+   "editable":False,"note":"Managed in KirraNAS — password, role and "
+   "per-app access are changed in KirraNAS, not here."},
+ "app-only":{"label":"App-only","managed_by":"KirraNVR","editable":True,
+   "note":"KirraNVR-only login — role, password and status are managed here."},
+ "host-pam":{"label":"Host-PAM","managed_by":"Host (Linux/PAM)",
+   "editable":False,"note":"Host Linux account — password and access are "
+   "managed on the host, not here."}}
+def _sourced(row, source):
+    info=USER_SOURCES[source]
+    return {**row,"source":source,"source_label":info["label"],
+            "managed_by":info["managed_by"],"editable":info["editable"],
+            "source_note":info["note"]}
+def record_pam_user(cfg, username):
+    key=canonical_username(username)
+    cfg.setdefault("pam_users",{})[key]={
+        "username":key,"role":"admin","source":"host-pam",
+        "last_seen":time.strftime("%Y-%m-%d %H:%M:%S")}
+    return cfg["pam_users"][key]
+def public_users(cfg, source_filter=None):
+    own=[_sourced({"username":canonical_username(k),
+          "display_name":v.get("display_name",""),
           "role":normalise_role(v.get("role","admin")),
-          "disabled":bool(v.get("disabled")),"source":"kirranvr",
-          "managed_by":"KirraNVR","editable":True}
+          "disabled":bool(v.get("disabled"))},"app-only")
          for k,v in sorted((cfg.get("users") or {}).items())]
-    sso=[{"username":canonical_username(k),"display_name":v.get("display_name",""),
+    sso=[_sourced({"username":canonical_username(k),
+          "display_name":v.get("display_name",""),
           "role":normalise_role(v.get("role","viewer")),"disabled":False,
-          "source":"kirranas","managed_by":"KirraNAS","editable":False,
-          "groups":v.get("groups",[]),"last_seen":v.get("last_seen","")}
-         for k,v in sorted((cfg.get("sso_users") or {}).items())
-         if canonical_username(k) not in {u["username"] for u in own}]
-    return own+sso
+          "groups":v.get("groups",[]),"last_seen":v.get("last_seen","")},
+          "kirranas-sso")
+         for k,v in sorted((cfg.get("sso_users") or {}).items())]
+    pam=[_sourced({"username":canonical_username(k),
+          "display_name":v.get("display_name",""),
+          "role":normalise_role(v.get("role","admin")),"disabled":False,
+          "last_seen":v.get("last_seen","")},"host-pam")
+         for k,v in sorted((cfg.get("pam_users") or {}).items())]
+    users=own+sso+pam
+    if source_filter in USER_SOURCES:
+        users=[u for u in users if u["source"]==source_filter]
+    return users
+def user_source_counts(cfg):
+    counts={k:0 for k in USER_SOURCES}
+    for u in public_users(cfg): counts[u["source"]]+=1
+    return counts
 def _admin_count(cfg, exclude=""):
     return sum(1 for k,v in (cfg.get("users") or {}).items()
                if normalise_role(v.get("role","admin"))=="admin"
@@ -1407,7 +1446,12 @@ def user_action(data, session=None):
     cfg=load_config(); act=(data.get("action") or "").strip()
     actor=canonical_username((session or {}).get("username",""))
     if act=="list":
-        return {"ok":True,"users":public_users(cfg)}
+        src=(data.get("source") or "").strip()
+        return {"ok":True,"users":public_users(cfg,src or None),
+                "source_counts":user_source_counts(cfg),
+                "sources":{k:{"label":v["label"],"managed_by":v["managed_by"],
+                              "editable":v["editable"],"note":v["note"]}
+                           for k,v in USER_SOURCES.items()}}
     username=canonical_username(data.get("username"))
     if not re.fullmatch(r"[a-z0-9._-]{2,32}",username or ""):
         return {"ok":False,"error":"Username: 2-32 letters, numbers, . _ or -"}
@@ -1415,7 +1459,8 @@ def user_action(data, session=None):
     is_sso=username in {canonical_username(k) for k in (cfg.get("sso_users") or {})}
     if act=="create":
         if rec or is_sso:
-            return {"ok":False,"error":"That username already exists (usernames are case-insensitive)."}
+            where="App-only (KirraNVR)" if rec else "KirraNAS SSO"
+            return {"ok":False,"error":f"That username already exists as a {where} user (usernames are case-insensitive)."}
         pw=data.get("password") or ""
         err=_password_error(pw,required=True,username=username)
         if err: return {"ok":False,"error":err}
@@ -1425,14 +1470,22 @@ def user_action(data, session=None):
         cfg.setdefault("users",{})[username]={**hash_password(pw),"role":role,
             "display_name":(data.get("display_name") or "")[:60],"disabled":False,
             "created":time.strftime("%Y-%m-%d %H:%M:%S")}
-        audit_log(cfg,"user_create",{"username":username,"role":role,"by":actor})
+        audit_log(cfg,"user_create",{"username":username,"role":role,"source":"app-only","by":actor})
         save_config(cfg)
         fair=" (Fair password — a longer passphrase is much safer.)" \
             if password_health(pw,username)["label"]=="Fair" else ""
         return {"ok":True,"message":f"User {username} created ({role}).{fair}","users":public_users(cfg)}
     if not rec:
-        if is_sso:
-            return {"ok":False,"error":f"{username} is a KirraNAS user — change password, role or access in KirraNAS (per-app ACL), not in KirraNVR."}
+        is_pam=username in {canonical_username(k)
+                            for k in (cfg.get("pam_users") or {})}
+        if is_sso or is_pam:
+            src="kirranas-sso" if is_sso else "host-pam"
+            audit_log(cfg,"user_edit_denied_source",
+                      {"username":username,"source":src,"action_tried":act,
+                       "by":actor}); save_config(cfg)
+            return {"ok":False,"error":f"{username} is a "
+                    f"{USER_SOURCES[src]['label']} user — "
+                    f"{USER_SOURCES[src]['note']}"}
         return {"ok":False,"error":"User not found."}
     if act=="update":
         role=normalise_role(data.get("role") or rec.get("role"))
@@ -1446,7 +1499,7 @@ def user_action(data, session=None):
         if "display_name" in data: rec["display_name"]=(data.get("display_name") or "")[:60]
         cfg["users"][key]=rec
         audit_log(cfg,"user_update",{"username":username,"role":role,
-                                     "disabled":disabled,"by":actor})
+                                     "disabled":disabled,"source":"app-only","by":actor})
         save_config(cfg)
         return {"ok":True,"message":f"User {username} updated.","users":public_users(cfg)}
     if act=="reset_password":
@@ -1456,7 +1509,7 @@ def user_action(data, session=None):
         if data.get("confirm") is not None and data.get("confirm")!=pw:
             return {"ok":False,"error":"Passwords do not match — type the same password twice."}
         rec.update(hash_password(pw)); cfg["users"][key]=rec
-        audit_log(cfg,"user_password_reset",{"username":username,"by":actor})
+        audit_log(cfg,"user_password_reset",{"username":username,"source":"app-only","by":actor})
         save_config(cfg)
         fair=" (Fair password — a longer passphrase is much safer.)" \
             if password_health(pw,username)["label"]=="Fair" else ""
@@ -2900,6 +2953,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 @media(max-width:640px){.editGrid{grid-template-columns:1fr}}
 .badge{display:inline-block;background:#33265e;border:1px solid #4a3a7d;border-radius:999px;padding:1px 9px;font-size:12px}
 .badge.off{background:#5a2030}.badge.live{background:#1e4d33}.badge.pause{background:#5a4a1e}
+.badge.src-sso{background:#1e3a5f;border-color:#2f5b8f}.badge.src-app{background:#1e4d33;border-color:#2f7d52}.badge.src-pam{background:#5a4a1e;border-color:#8f752f}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
 <header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.1</button><span class=tag>Auto-discover · one-click add · no subscription</span>
@@ -3025,7 +3079,13 @@ play back, PTZ, start/stop recording and make summaries. <b>Viewer</b> is read-o
 Usernames are case-insensitive, passwords case-sensitive. People who sign in with <b>KirraNAS SSO</b>
 appear as <b>KirraNAS-managed</b> — their KirraNAS identity, role and per-app ACL apply automatically;
 change their password/role/access in KirraNAS, not here. Own KirraNVR users below keep working when
-SSO is not used.</p>
+SSO is not used. Every row is labelled by <b>Source</b>: <span class="badge src-sso">KirraNAS SSO</span>
+managed in KirraNAS (not editable here), <span class="badge src-app">App-only</span> KirraNVR-only login
+(editable here), <span class="badge src-pam">Host-PAM</span> host Linux account (managed on the host).</p>
+<div class=row><label>Show source</label><select id=userSourceFilter onchange="renderUsers()">
+<option value="">All sources</option><option value="kirranas-sso">KirraNAS SSO</option>
+<option value="app-only">App-only</option><option value="host-pam">Host-PAM</option></select>
+<span id=userSourceCounts class=muted></span></div>
 <div id=userList class=muted>Loading…</div>
 <h4>Add KirraNVR user</h4>
 <div class=row><input id=nuName placeholder="Username" size=16>
@@ -3328,12 +3388,22 @@ function renderLive(){
    if(drag&&drag!=el)el.parentNode.insertBefore(drag,el);};});
 }
 let myRole='viewer';
+let allUsers=[];
+function sourceBadge(u){const cls=u.source=='kirranas-sso'?'src-sso':u.source=='host-pam'?'src-pam':'src-app';
+ return '<span class="badge '+cls+'" title="'+esc(u.source_note||'')+'">'+esc(u.source_label||u.source)+'</span>';}
 function renderUsers(users){const el=$('#userList');if(!el)return;
+ if(users)allUsers=users;
  if(myRole!='admin'){el.innerHTML='<p class=muted>User management is admin-only. You are signed in as '+esc(myRole)+'.</p>';return;}
+ const f=($('#userSourceFilter')||{}).value||'';
+ const counts={};allUsers.forEach(u=>counts[u.source]=(counts[u.source]||0)+1);
+ const cEl=$('#userSourceCounts');
+ if(cEl)cEl.textContent='KirraNAS SSO: '+(counts['kirranas-sso']||0)+' · App-only: '+(counts['app-only']||0)+' · Host-PAM: '+(counts['host-pam']||0);
+ const shown=allUsers.filter(u=>!f||u.source==f);
  el.innerHTML='<table style="width:100%"><tr><th align=left>Username</th><th align=left>Role</th><th align=left>Source</th><th align=left>Status</th><th></th></tr>'+
- (users||[]).map(u=>'<tr><td><b>'+esc(u.username)+'</b>'+(u.display_name?' ('+esc(u.display_name)+')':'')+'</td><td>'+esc(u.role)+'</td><td>'+esc(u.managed_by)+(u.last_seen?' · last seen '+esc(u.last_seen):'')+'</td><td>'+(u.disabled?'⛔ Disabled':'✅ Active')+'</td><td>'+
+ (shown.length?shown.map(u=>'<tr><td><b>'+esc(u.username)+'</b>'+(u.display_name?' ('+esc(u.display_name)+')':'')+'</td><td>'+esc(u.role)+'</td><td>'+sourceBadge(u)+'<div class=muted>'+esc(u.source_note||'')+(u.last_seen?' Last seen '+esc(u.last_seen)+'.':'')+'</div></td><td>'+(u.disabled?'⛔ Disabled':'✅ Active')+'</td><td>'+
  (u.editable?'<select id="ur-'+esc(u.username)+'">'+['viewer','operator','admin'].map(r=>'<option value='+r+(r==u.role?' selected':'')+'>'+r+'</option>').join('')+'</select> <button class=ghost onclick="updateUser(\''+esc(u.username)+'\')">Save role</button> <button class=ghost onclick="toggleUser(\''+esc(u.username)+'\','+(!u.disabled)+')">'+(u.disabled?'Enable':'Disable')+'</button> <button class=ghost onclick="resetUserPass(\''+esc(u.username)+'\')">Reset password</button> <button class=ghost onclick="deleteUser(\''+esc(u.username)+'\')">Delete</button>'
- :'<span class=muted>Managed in KirraNAS</span>')+'</td></tr>').join('')+'</table>';}
+ :'<span class=muted>Managed in '+esc(u.managed_by)+'</span>')+'</td></tr>').join('')
+ :'<tr><td colspan=5 class=muted>No users with this source yet.</td></tr>')+'</table>';}
 async function userAct(body){const r=await api('/api/users',body);notify(r);if(r.users)renderUsers(r.users);return r;}
 async function createUser(){const pw=$('#nuPass').value;
  const err=window.kirraPwHealthError?kirraPwHealthError(pw,$('#nuName').value):'';
@@ -4203,7 +4273,9 @@ class Handler(BaseHTTPRequestHandler):
                   and pam_auth(user,pw))
             if not ok:
                 return self.send_html(login_page("Login failed — check username/password."),401)
-            if not role: mark_setup_done(cfg)  # Linux sign-in chosen
+            if not role:
+                record_pam_user(cfg,user); save_config(cfg)
+                mark_setup_done(cfg)  # Linux sign-in chosen
             token = secrets.token_urlsafe(24)
             SESSIONS[token] = {"username":user,"role":role or "admin",
                               "source":"kirranvr" if role else "linux"}

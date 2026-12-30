@@ -1,5 +1,16 @@
 # Changelog
 ## Unreleased
+- 👥 **User source labelling (Rasel, 30 Dec 2026):** Settings → 👥 Users
+  now labels every row by Source with a badge — **KirraNAS SSO**
+  (managed in KirraNAS; password/role/access not editable here),
+  **App-only** (KirraNVR-only login, editable here) or **Host-PAM**
+  (host Linux account, managed on the host; recorded on PAM sign-in) —
+  with per-source counts and a Show-source filter. The same username
+  can appear once per source so SSO vs app-only is never ambiguous;
+  denied local edits of SSO/Host-PAM users are audit-logged
+  (`user_edit_denied_source`) and app-only audit entries carry
+  `source: app-only`. `/api/users` list accepts a `source` filter and
+  returns `source_counts`/`sources`. `tests/test_user_source.py`.
 - 🔐 **Password health wherever a password is set/changed (Rasel,
   30 Dec 2026):** setup wizard create admin and Settings → 👥 Users
   create/reset password now share the Kirra standard live local

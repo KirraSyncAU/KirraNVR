@@ -119,7 +119,10 @@ reset passwords — every change audit-logged. Usernames are case-insensitive, p
 case-sensitive. Installed/accessed via **KirraNAS SSO/Gatekeeper**, the KirraNAS user applies
 automatically (identity, role and per-app ACL; ACL-deny is refused) and appears as
 **KirraNAS-managed** — manage that password/role/access in KirraNAS. Own users keep working
-when SSO is not used.
+when SSO is not used. Every user row carries a **Source** badge so SSO and app-only accounts are
+never confused: **KirraNAS SSO** (managed in KirraNAS, not editable here), **App-only**
+(KirraNVR-only login, editable here) or **Host-PAM** (host Linux account) — with per-source
+counts and a filter; the same username may appear once per source.
 
 **Password health** (same standard as every Kirra app): wherever a KirraNVR
 password is set/changed — setup wizard create admin, Settings → Users create
