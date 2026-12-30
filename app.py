@@ -1499,7 +1499,7 @@ def agent_panel_info(cfg,base_url="",session=None):
             "hostname":socket.gethostname(),"lan_ip":_lan_ip(),
             "port":port,"token_count":len(toks),"last_used":last_used,
             "status":status,"reveal_mode":reveal_mode(cfg,session),
-            "warning":"Each desktop gets its own token. Pair/create a token for each computer; do not copy another desktop's token. Reinstalling same desktop: reveal/reuse its existing token. Generate NEW replaces only that desktop's token; other desktops are unaffected."}
+            "warning":"Each desktop gets its own token. Pair/create a token for each computer; do not copy another desktop's token. Same PC again after delete-data/Windows reinstall: use Reconnect this PC (preferred) or reveal/reuse its existing token — camera and recordings are preserved, no duplicate. Generate NEW only if the token is compromised; it replaces only that desktop's token, other desktops are unaffected."}
 def verify_admin_reveal(cfg,session,password):
     """Re-entry check before showing a token. Own admin password, or
     PAM host password for Linux sessions, or (SSO-only, no local
@@ -1523,18 +1523,30 @@ def _rate_limited(store,key,limit,window,now=None):
     store[key]=hits
     if len(hits)>=limit: return True
     hits.append(now); return False
-def create_pairing_code(cfg,label="",now=None):
+def create_pairing_code(cfg,label="",now=None,token_id="",kind="pair"):
+    """One-time code. kind=pair creates a NEW desktop token on redeem;
+    kind=reconnect is bound to an existing token record (same PC after
+    delete-data / Windows reinstall) and returns that desktop's token,
+    so its camera/recordings are preserved — never a duplicate."""
     now=now or time.time()
     raw="".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
     code=f"{raw[:4]}-{raw[4:]}"
+    camera_ids=[]
+    if kind=="reconnect" and token_id:
+        camera_ids=[c["id"] for c in cfg.get("cameras",[])
+                    if c.get("source_type")=="desktop_agent"
+                    and c.get("agent_token_id")==token_id]
     rec={"id":secrets.token_hex(6),"code_hash":_token_hash(raw),
          "label":(label or "").strip()[:60],"created_ts":now,
-         "expires_ts":now+PAIR_CODE_TTL,"used":False}
+         "expires_ts":now+PAIR_CODE_TTL,"used":False,
+         "kind":kind,"token_id":token_id,"camera_ids":camera_ids}
     cfg.setdefault("agent_pairing",[]).append(rec)
     cfg["agent_pairing"]=[r for r in cfg["agent_pairing"]
                           if not r.get("used") and r["expires_ts"]>now-3600][-20:]
-    audit_log(cfg,"agent_pair_create",{"pair_id":rec["id"],
-                                       "label":rec["label"]})
+    audit_log(cfg,"agent_reconnect_create" if kind=="reconnect"
+              else "agent_pair_create",
+              {"pair_id":rec["id"],"label":rec["label"],
+               "token_id":token_id})
     return rec,code
 def agent_pair(data,client_ip="",base_url="",now=None):
     """Desktop collects its token with a one-time pairing code."""
@@ -1555,6 +1567,41 @@ def agent_pair(data,client_ip="",base_url="",now=None):
         save_config(cfg)
         return generic,403
     rec["used"]=True; rec["used_ts"]=now
+    if rec.get("kind")=="reconnect":
+        # Same PC reconnecting: return THAT desktop's existing token
+        # (decrypted). Legacy hash-only token cannot be shown, so
+        # rotate that same record — cameras keep token_id, no duplicate.
+        tok=next((r for r in cfg.get("agent_tokens",[])
+                  if r["id"]==rec.get("token_id")),None)
+        if not tok:
+            audit_log(cfg,"agent_reconnect_fail",{"pair_id":rec["id"]})
+            save_config(cfg)
+            return generic,403
+        plain=decrypt_token(cfg,tok.get("token_enc","")) \
+            if tok.get("token_enc") else None
+        rotated=False
+        if not plain:
+            plain=_new_plain_token(cfg,tok); rotated=True
+            tok["rotated"]=time.strftime("%Y-%m-%d %H:%M:%S")
+        bound=list(rec.get("camera_ids") or
+                   [c["id"] for c in cfg.get("cameras",[])
+                    if c.get("agent_token_id")==tok["id"]])
+        tok["reconnect_bound_camera_ids"]=bound
+        tok["hostname"]=(data.get("hostname") or tok.get("hostname",""))[:80]
+        tok["os"]=(data.get("os") or tok.get("os",""))[:80]
+        tok["agent_version"]=(data.get("agent_version")
+                              or tok.get("agent_version",""))[:30]
+        audit_log(cfg,"agent_reconnect_redeem",
+                  {"pair_id":rec["id"],"token_id":tok["id"],
+                   "label":tok.get("label",""),"rotated":rotated})
+        save_config(cfg)
+        return {"ok":True,"kind":"reconnect","rotated":rotated,
+                "message":"Reconnected — this desktop's existing token "
+                          "collected and saved. Its camera and "
+                          "recordings are preserved (no duplicate).",
+                "token":plain,"label":tok.get("label",""),
+                "server":(base_url or "").rstrip("/"),
+                "server_version":VERSION},200
     label=((data.get("label") or data.get("hostname") or rec.get("label")
             or "Desktop").strip()[:60] or "Desktop")
     tok,plain=create_agent_token(cfg,label)
@@ -1564,7 +1611,8 @@ def agent_pair(data,client_ip="",base_url="",now=None):
     audit_log(cfg,"agent_pair_redeem",{"pair_id":rec["id"],
                                        "token_id":tok["id"],"label":label})
     save_config(cfg)
-    return {"ok":True,"message":"Paired — token collected and saved "
+    return {"ok":True,"kind":"pair",
+            "message":"Paired — token collected and saved "
                                  "on this desktop.",
             "token":plain,"label":label,
             "server":(base_url or "").rstrip("/"),
@@ -1579,8 +1627,25 @@ def agent_token_action(data,session=None,client_ip="",base_url=""):
     if act=="pair_create":
         rec,code=create_pairing_code(cfg,data.get("label",""))
         save_config(cfg)
-        return {"ok":True,"message":"Pairing code created — enter it in "
+        return {"ok":True,"kind":"pair",
+                "message":"Pairing code created — enter it in "
                                      "the Desktop Agent within 10 minutes.",
+                "pairing_code":code,"expires_in_s":PAIR_CODE_TTL,
+                "agent_url":(base_url or "").rstrip("/")}
+    if act=="reconnect_create":
+        tok=next((r for r in cfg.get("agent_tokens",[])
+                  if r["id"]==data.get("id")),None)
+        if not tok: return {"ok":False,"error":"Token not found"}
+        rec,code=create_pairing_code(cfg,tok.get("label",""),
+                                      token_id=tok["id"],kind="reconnect")
+        save_config(cfg)
+        return {"ok":True,"kind":"reconnect","label":tok.get("label",""),
+                "message":f"Reconnect code for {tok.get('label','this PC')} "
+                          "created — enter it in the Desktop Agent "
+                          "Collect token box within 10 minutes. The "
+                          "agent collects this desktop's existing "
+                          "token; its camera and recordings are "
+                          "preserved (no duplicate).",
                 "pairing_code":code,"expires_in_s":PAIR_CODE_TTL,
                 "agent_url":(base_url or "").rstrip("/")}
     if act=="reveal":
@@ -1649,36 +1714,127 @@ def _agent_touch(cfg,rec,data,save=False):
         rec.update(last_seen=now,hostname=live["hostname"],os=live["os"],
                    agent_version=live["agent_version"])
         save_config(cfg)
+def _find_desktop_camera(cfg,rec,agent_id,device_id,dev,hostname):
+    """Reconnect identity matching, in order. Returns (cam, how,
+    conflict_cam). Same PC must never duplicate its camera:
+    (a) this desktop's token + device, (b) same agent install + device
+    (token pasted/rotated on same install), (c) cameras bound to this
+    token by a Reconnect-this-PC code (device id may have changed
+    format after reinstall; match by bound id + device name/hostname),
+    (d) same hostname + device under another token: if that token was
+    revoked, reassign preserving id/recordings; if still active it is
+    a conflict — never silently duplicate or hijack another desktop."""
+    cams=[c for c in cfg.get("cameras",[])
+          if c.get("source_type")=="desktop_agent"]
+    for c in cams:  # (a)
+        if c.get("agent_token_id")==rec["id"] and \
+                c.get("agent_device_id")==device_id:
+            return c,"token+device",None
+    for c in cams:  # (b)
+        if agent_id and c.get("agent_id")==agent_id and \
+                c.get("agent_device_id")==device_id:
+            return c,"agent+device",None
+    bound=set(rec.get("reconnect_bound_camera_ids") or [])
+    if bound:  # (c)
+        dev_name=str(dev.get("name") or "").strip().lower()
+        for c in cams:
+            if c["id"] not in bound: continue
+            if c.get("agent_device_id")==device_id or \
+                    (dev_name and dev_name in (
+                        str(c.get("agent_device_name") or "").lower(),
+                        str(c.get("name") or "").lower())) or \
+                    (hostname and hostname.lower() in (
+                        str(c.get("host") or "").lower(),
+                        str(c.get("ip") or "").lower())):
+                return c,"reconnect-bound",None
+    if hostname:  # (d)
+        for c in cams:
+            if c.get("agent_device_id")!=device_id: continue
+            if hostname.lower() not in (str(c.get("host") or "").lower(),
+                                        str(c.get("ip") or "").lower()):
+                continue
+            old_id=c.get("agent_token_id") or ""
+            old=next((r for r in cfg.get("agent_tokens",[])
+                      if r["id"]==old_id),None)
+            if old is None:
+                return c,"revoked-reassign",None
+            if old["id"]!=rec["id"]:
+                return None,"conflict",c
+    return None,"",None
 def agent_register(rec,data):
     """Register/heartbeat from a Desktop Agent. Cameras are only created
     when the desktop user confirmed (confirmed=true from the agent GUI /
-    explicit CLI flag). Idempotent by agent install id + device id."""
+    explicit CLI flag). Idempotent by token/agent/bound-reconnect
+    identity + device — a fresh install on the same PC (new agent_id)
+    reuses the same camera id/recordings, never a duplicate."""
     cfg=load_config()
     rec=next((r for r in cfg.get("agent_tokens",[]) if r["id"]==rec["id"]),None)
     if not rec: return {"ok":False,"error":"Token revoked"},401
     _agent_touch(cfg,rec,data,save=True)
     agent_id=(data.get("agent_id") or rec["id"])[:80]
+    hostname=str(data.get("hostname") or "")[:80]
     devices=data.get("cameras") or []
     if devices and not data.get("confirmed"):
         return {"ok":False,"error":"confirmation_required",
                 "message":"Confirm on the desktop before KirraNVR adds its camera."},403
-    out=[]
+    # Pre-check every device first: a conflict creates/updates nothing.
+    plan=[]
     for dev in devices[:16]:
         device_id=str(dev.get("device_id") or dev.get("name") or "")[:120]
         if not device_id: continue
-        existing=next((c for c in cfg["cameras"]
-                       if c.get("source_type")=="desktop_agent"
-                       and c.get("agent_id")==agent_id
-                       and c.get("agent_device_id")==device_id),None)
+        existing,how,conflict=_find_desktop_camera(
+            cfg,rec,agent_id,device_id,dev,hostname)
+        if conflict is not None:
+            old=next((r for r in cfg.get("agent_tokens",[])
+                      if r["id"]==conflict.get("agent_token_id")),{})
+            audit_log(cfg,"agent_camera_conflict",
+                      {"camera_id":conflict["id"],
+                       "camera_name":conflict.get("name",""),
+                       "token_id":rec["id"]})
+            save_config(cfg)
+            return {"ok":False,"error":"desktop_conflict",
+                    "message":f"This PC/camera already belongs to desktop "
+                              f"'{old.get('label','another desktop')}' in "
+                              f"KirraNVR (camera '{conflict.get('name','')}'). "
+                              "Do not pair it as a new desktop — use "
+                              "Settings → Desktop Agent → Reconnect this "
+                              "PC on that desktop's card, or revoke its "
+                              "old token first if this is a replacement PC. "
+                              "Nothing was duplicated."},409
+        plan.append((dev,device_id,existing,how))
+    out=[]
+    for dev,device_id,existing,how in plan:
         record=bool(dev.get("record",data.get("record",False)))
         if existing:
-            existing["agent_token_id"]=rec["id"]; existing["agent_confirmed"]=True
-            if dev.get("name"): existing["agent_device_name"]=str(dev["name"])[:80]
-            if dev.get("location"): existing["location"]=str(dev["location"])[:80]
+            changed=(existing.get("agent_id")!=agent_id or
+                     existing.get("agent_token_id")!=rec["id"] or
+                     existing.get("agent_device_id")!=device_id)
+            # Preserve id/name/recordings/layout/record settings; only
+            # identity fields move to the (re)installed agent.
+            existing["agent_id"]=agent_id
+            existing["agent_token_id"]=rec["id"]
+            existing["agent_device_id"]=device_id
+            existing["agent_confirmed"]=True
+            existing["main_rtsp"]=f"desktop://{agent_id}/{device_id}"
+            if hostname:
+                existing["host"]=hostname; existing["ip"]=hostname
+            if dev.get("name"):
+                existing["agent_device_name"]=str(dev["name"])[:80]
+            if dev.get("location"):
+                existing["location"]=str(dev["location"])[:80]
+            bound=list(rec.get("reconnect_bound_camera_ids") or [])
+            if existing["id"] in bound:
+                bound.remove(existing["id"])
+                rec["reconnect_bound_camera_ids"]=bound
+            if changed:
+                audit_log(cfg,"agent_camera_reconnect",
+                          {"camera_id":existing["id"],
+                           "camera_name":existing.get("name",""),
+                           "token_id":rec["id"],"match":how})
             out.append(public_camera(existing)); continue
         cam,err=validate_camera({
-            "name":dev.get("name") or f"{data.get('hostname','Desktop')} webcam",
-            "brand":"Desktop webcam","host":data.get("hostname",""),
+            "name":dev.get("name") or f"{hostname or 'Desktop'} webcam",
+            "brand":"Desktop webcam","host":hostname,
             "location":dev.get("location") or data.get("location",""),
             "source_type":"desktop_agent","agent_id":agent_id,
             "agent_device_id":device_id,
@@ -1692,8 +1848,9 @@ def agent_register(rec,data):
         audit_log(cfg,"agent_camera_register",{"camera_id":cam["id"],
             "camera_name":cam["name"],"token_id":rec["id"]})
         out.append(public_camera(cam))
-    rec["cameras"]=[c["name"] for c in cfg["cameras"]
-                    if c.get("agent_token_id")==rec["id"]]
+    for r in cfg.get("agent_tokens",[]):
+        r["cameras"]=[c["name"] for c in cfg["cameras"]
+                      if c.get("agent_token_id")==r["id"]]
     save_config(cfg)
     return {"ok":True,"message":"Desktop Agent connected.","cameras":out,
             "server_version":VERSION},200
@@ -2512,7 +2669,14 @@ single use). Or create a token and paste it into the agent.</p>
 open the agent page <b>http://127.0.0.1:8771/</b> (tray → Configure), enter the KirraNVR
 address above + pairing code/token. 3) Detect cameras, pick one, confirm — it appears in
 Live view. Use HTTPS / Tailscale for the KirraNVR address where possible; the agent warns
-before accepting a self-signed certificate.</p></div>
+before accepting a self-signed certificate.</p>
+<p class=muted><b>Same PC again?</b> <b>Connection lost</b> (network/NAS restart): nothing to
+do — the agent auto-reconnects with its saved token. <b>Uninstalled, kept data</b> (default):
+reinstall and it resumes with the same token and camera. <b>Deleted data / Windows
+reinstalled:</b> on that desktop's card below press <b>🔁 Reconnect this PC</b> and enter
+the code in the agent's Collect token box (preferred — same camera and recordings, no
+duplicate), or Show existing + paste its token. <b>Generate NEW</b> only if the token is
+compromised.</p></div>
 <div class=card id=stab-alertcfg style=display:none><h3>Alert delivery</h3>
 <div class=row><input id=webhook placeholder="Webhook URL (optional)" size=42>
 <input id=email placeholder="Alert email (optional)" size=28>
@@ -2545,6 +2709,13 @@ serial/MAC/UUID. <b>Tapo won't add:</b> create a Camera Account (Tapo app → Ad
 credentials, not your Tapo login. <b>Other-brand NVR unreachable:</b> a QR/serial alone cannot stream —
 it must be reachable from KirraNAS (LAN, VPN/Tailscale recommended, or forwarded RTSP).
 <b>Desktop Agent not detected:</b> check the webcam isn't in use by another app; tray → Configure (opens http://127.0.0.1:8771/); Detect cameras there; log at C:\ProgramData\KirraNVRAgent\kirranvr-agent-tray.log on Windows.
+<b>Desktop Agent connection lost:</b> nothing to do — it auto-reconnects with its saved token.
+<b>Agent uninstalled:</b> if you kept data (default), reinstall and it resumes same token/camera.
+<b>Deleted data / Windows reinstalled:</b> Settings → 💻 Desktop Agent → that desktop's
+<b>🔁 Reconnect this PC</b> code into the agent Collect token box (same camera/recordings,
+no duplicate), or Show existing + paste. Generate NEW only if the token is compromised.
+<b>Already belongs to desktop:</b> you paired that PC as new — use Reconnect this PC
+instead, or revoke the old token first for a replacement PC.
 <b>Still stuck:</b> Help → ⭐ About → Copy system info, then Report an issue (no passwords/tokens
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
@@ -3074,6 +3245,8 @@ function renderAgentTokens(){const el=document.getElementById('agentTokenList');
   <button class=ghost onclick="hideAgentToken('${t.id}')">Hide</button></div>
   ${t.can_show?'':'<p class=muted>Legacy token: cannot show — Generate NEW below and update that desktop.</p>'}
   ${sso?'<p class=muted>KirraNAS SSO sign-in has no local password: type SHOW TOKEN to reveal (audited).</p>':''}
+  <div class=row><button onclick="reconnectDesktop('${t.id}')">🔁 Reconnect this PC</button>
+  <span class=muted>Same PC after delete-data / Windows reinstall: one-time code, collects this desktop's existing token — camera + recordings preserved, no duplicate.</span></div>
   <div class=row><button class=ghost onclick="rotateAgentToken('${t.id}')">Generate NEW (replaces existing)</button>
   <span class=muted>Warning: agents using the old token stop until updated.</span>
   <span style=flex:1></span><button class=danger onclick="revokeAgentToken('${t.id}')">Revoke</button></div></div>`).join('')
@@ -3103,16 +3276,22 @@ async function createAgentToken(){const r=await api('/api/agent-tokens',
  {action:'create',label:$('#agentLabel').value});
  if(!r.ok){notify(r);return;}
  showTokenOnce(r.token,r.message);toast(r.message);load();}
+function showPairCode(r,reconnect){
+ $('#agentPairOnce').innerHTML=`<div class=card><b>${reconnect?'🔁 Reconnect code for '+esc(r.label||'this PC'):'🔗 Pairing code'} (expires in 10 minutes, single use):</b>
+  <div class=tokenOnce id=agentPairCode style="font-size:28px;letter-spacing:2px"></div>
+  <div class=row><button class=ghost onclick="copyTextEl('agentPairCode','Code copied')">📋 Copy code</button>
+  <span class=muted>On that desktop open the agent page <b>http://127.0.0.1:8771/</b>,
+  enter KirraNVR address <b>${esc(r.agent_url||'')}</b> + this code in <b>Collect token</b> — the agent collects
+  and saves ${reconnect?"this desktop's existing token; its camera and recordings are preserved (no duplicate)":"its token automatically"}. The token itself is never displayed there.</span></div></div>`;
+ $('#agentPairCode').textContent=r.pairing_code;toast(r.message);}
 async function pairDesktop(){const r=await api('/api/agent-tokens',
  {action:'pair_create',label:$('#agentLabel').value});
  if(!r.ok){notify(r);return;}
- $('#agentPairOnce').innerHTML=`<div class=card><b>🔗 Pairing code (expires in 10 minutes, single use):</b>
-  <div class=tokenOnce id=agentPairCode style="font-size:28px;letter-spacing:2px"></div>
-  <div class=row><button class=ghost onclick="copyTextEl('agentPairCode','Pairing code copied')">📋 Copy code</button>
-  <span class=muted>On that desktop open the agent page <b>http://127.0.0.1:8771/</b>,
-  enter KirraNVR address <b>${esc(r.agent_url||'')}</b> + this code — the agent collects
-  and saves its token automatically. The token itself is never displayed there.</span></div></div>`;
- $('#agentPairCode').textContent=r.pairing_code;toast(r.message);}
+ showPairCode(r,false);}
+async function reconnectDesktop(id){const r=await api('/api/agent-tokens',
+ {action:'reconnect_create',id});
+ if(!r.ok){notify(r);return;}
+ showPairCode(r,true);window.scrollTo({top:0,behavior:'smooth'});}
 async function revokeAgentToken(id){if(await confirmDlg(
  'Revoke this Desktop Agent token? That computer will no longer be able to connect or stream.','Revoke token')){
  const r=await api('/api/agent-tokens',{action:'revoke',id});notify(r);load();}}

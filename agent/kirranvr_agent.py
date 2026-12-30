@@ -655,6 +655,12 @@ class AgentWebUI:
                            "KirraNVR Settings → Desktop Agent.")
         self.cfg["token"] = r["token"]   # saved, never displayed
         save_agent_config(self.cfg, self.config_path)
+        if r.get("kind") == "reconnect":
+            self.say("Reconnected — existing token collected and saved.")
+            return True, ("🔁 Reconnected — this desktop's existing "
+                          "token collected and saved. Its camera and "
+                          "recordings are preserved (no duplicate). "
+                          "Now Detect cameras and confirm.")
         self.say("Paired with KirraNVR — token collected and saved.")
         return True, ("✅ Paired — token collected and saved on this "
                       "desktop. Now Detect cameras and confirm.")
@@ -791,14 +797,19 @@ Nothing streams until you confirm below; Pause/Stop = privacy, instantly.</p>
 <label><input type=checkbox name=insecure value=1{checked(cfg.get("insecure"))}>
  Accept self-signed certificate (own network / Tailscale only — warning)</label></div>
 <div class=card><h2>2 · Collect token with pairing code (easiest)</h2>
-<p class=muted>In KirraNVR: <b>Settings → 💻 Desktop Agent → Pair new desktop</b>,
-then type the one-time code here. The agent collects and saves its token
-automatically — the token is never displayed.</p>
+<p class=muted>New computer: in KirraNVR <b>Settings → 💻 Desktop Agent →
+Pair new desktop</b>. Same PC again after delete-data / Windows reinstall:
+on that desktop's card press <b>🔁 Reconnect this PC</b> instead — it
+collects that desktop's existing token, so its camera and recordings are
+preserved (no duplicate). Type the one-time code here; the agent collects
+and saves the token automatically — it is never displayed.</p>
+<p class=muted>Connection lost? Nothing to do — the agent auto-reconnects.
+Uninstalled with data kept (default)? Reinstall and it resumes by itself.</p>
 <label>Desktop label</label>
 <input type=text name=label value="{e(socket.gethostname())}">
 <label>Pairing code (XXXX-XXXX)</label>
 <input type=text name=pairing_code placeholder="XXXX-XXXX" autocomplete=off>
-<button name=action value=pair>🔗 Collect token &amp; pair</button></div>
+<button name=action value=pair>🔗 Collect token (pair / reconnect)</button></div>
 <div class=card><h2>…or Paste this desktop's token</h2>
 <p class=muted>{"✅ Token saved •••• (paste a new one only to replace it)." if token_saved else "No token saved yet."}
 <a href="#" id=tokenPageLink target=_blank rel=noopener>Open KirraNVR token page</a>
@@ -837,7 +848,7 @@ Developed by <b>Ashi</b> and <b>Arizrah</b>, KirraSyncAU team.</p>
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues">Report an issue</a><br>
 MIT licence. Copyright contact: KirraSyncAU@gmail.com.<br>
 Troubleshooting: webcam in use by another app? Close it, Detect again.
-Pairing code expired? Create a new one in KirraNVR (10 min, single use).</p></details>
+Pairing/reconnect code expired? Create a new one in KirraNVR (10 min, single use). Same PC again: use Reconnect this PC on that desktop's card, not Pair new desktop — no duplicate camera.</p></details>
 <script>
 function upd(){{var s=document.getElementById('server').value.replace(/\\/+$/,'');
  document.getElementById('tokenPageLink').href=(s?s+'/#desktop-agent':'#');}}

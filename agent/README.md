@@ -26,6 +26,25 @@ Help → About. The token is masked there and never displayed.
    while streaming. Revoke the token in KirraNVR any time to cut that
    computer off completely.
 
+## Same PC again (reconnect — no duplicate camera)
+
+- **Connection lost** (network/NAS restart): nothing to do — the agent
+  auto-reconnects with its saved token.
+- **Uninstalled, kept data** (default): reinstall; it resumes with the
+  same token and the same KirraNVR camera.
+- **Deleted data / Windows reinstalled:** in KirraNVR Settings →
+  💻 Desktop Agent, on that desktop's card press
+  **🔁 Reconnect this PC**, then enter the one-time code in this
+  agent's Collect token box. It collects that desktop's existing
+  token (legacy tokens are rotated on the same record), and the
+  camera/recordings/layout are preserved — never a duplicate. Or
+  Show existing in KirraNVR and paste that token here.
+- **Generate NEW** only if the token is compromised.
+- Pairing the same PC as a *new* desktop is refused ("already belongs
+  to desktop …") while its old token is active; revoke the old token
+  first for a replacement PC and the camera is reassigned, recordings
+  kept.
+
 Nothing streams without the token + your confirmation + the camera
 enabled in KirraNVR. The token travels in an `Authorization` header,
 never in a URL, and is never printed. TLS is verified by default; a

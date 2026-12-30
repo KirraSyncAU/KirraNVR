@@ -46,7 +46,15 @@ LAN claiming admin on an existing install.
   Generate NEW replaces). Run the agent on that Windows/Mac/Linux
   computer, confirm there, and it becomes a normal KirraNVR camera —
   live, snapshot and recording to your NAS. Pause/Stop on the desktop
-  is instant privacy; revoke the token any time. See
+  is instant privacy; revoke the token any time. Same PC again:
+  connection lost auto-reconnects; uninstall keep-data (default)
+  resumes same token/camera; delete-data/Windows reinstall uses
+  **🔁 Reconnect this PC** on that desktop's card (collects its
+  existing token, same camera/recordings, no duplicate) or Show
+  existing + paste — Generate NEW only if compromised. Pairing that
+  PC as new is refused with a plain conflict message (revoke the old
+  token first for a replacement PC, then its camera is reassigned,
+  recordings kept). See
   [agent/README.md](agent/README.md). Windows: BuildKit zip, one
   double-click (`Build-All.cmd`, winget auto-installs Python/Inno/
   .NET/WiX 5.0.2/FFmpeg) builds Setup EXE + MSI with native system

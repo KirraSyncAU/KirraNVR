@@ -1285,3 +1285,146 @@ class AgentLoopbackTests(unittest.TestCase):
             finally:
                 self.agent.detect_cameras=orig
             self.assertTrue(ok); self.assertIn("Found 1",msg)
+
+class ReconnectIdentityTests(unittest.TestCase):
+    """Same PC reconnect: never duplicate camera/recordings."""
+    def setUp(self):
+        app.DEMO=True
+        app._DEMO_CFG={"cameras":[],"nvrs":[],"agent_tokens":[],
+            "agent_pairing":[],"audit":[],"layout":{"order":[],"cols":2},
+            "storage_path":"/tmp/nvr","retention_days":14,"alerts":{},
+            "oidc":{},"users":{}}
+        app.REVEAL_ATTEMPTS.clear(); app.PAIR_ATTEMPTS.clear()
+        app.AGENT_LIVE.clear(); app.DESKTOP_FRAMES.clear()
+        r=app.agent_token_action({"action":"create","label":"Study PC"})
+        self.plain=r["token"]; self.id=r["agent_token"]["id"]
+        self.rec=app.authenticate_agent(app.load_config(),self.plain)
+    def _reg(self,rec,agent_id="install-1",hostname="study-pc",
+             device_id="dshow:HD Webcam",name="Study webcam"):
+        return app.agent_register(rec,{
+            "agent_id":agent_id,"hostname":hostname,"os":"Windows 11",
+            "agent_version":"0.3.0","confirmed":True,
+            "cameras":[{"device_id":device_id,"name":name,
+                        "location":"Study","record":True}]})
+    def test_same_token_new_agent_id_no_duplicate_preserves(self):
+        r,c=self._reg(self.rec); self.assertEqual(c,200)
+        cam=app.load_config()["cameras"][0]
+        # user renamed + tuned recording; layout points at camera id
+        cfg=app.load_config()
+        cfg["cameras"][0].update(name="My Study Cam",record_mode="schedule",
+                                 record_dir="StudyCam",retention_days=30)
+        cfg["layout"]["order"]=[cam["id"]]; app.save_config(cfg)
+        # delete-data reinstall: new agent_id, same revealed token
+        rec=app.authenticate_agent(app.load_config(),self.plain)
+        r,c=self._reg(rec,agent_id="install-2-fresh")
+        self.assertEqual(c,200)
+        cams=app.load_config()["cameras"]
+        self.assertEqual(len(cams),1)
+        self.assertEqual(cams[0]["id"],cam["id"])
+        self.assertEqual(cams[0]["name"],"My Study Cam")
+        self.assertEqual(cams[0]["record_mode"],"schedule")
+        self.assertEqual(cams[0]["record_dir"],"StudyCam")
+        self.assertEqual(cams[0]["agent_id"],"install-2-fresh")
+        self.assertEqual(app.load_config()["layout"]["order"],[cam["id"]])
+        self.assertIn("agent_camera_reconnect",
+                      str(app.load_config()["audit"]))
+    def test_reconnect_code_returns_existing_token_single_use(self):
+        self._reg(self.rec)
+        cam_id=app.load_config()["cameras"][0]["id"]
+        r=app.agent_token_action({"action":"reconnect_create","id":self.id},
+                                 base_url="https://nas:8448")
+        self.assertTrue(r["ok"]); self.assertEqual(r["kind"],"reconnect")
+        self.assertIn("Reconnect",r["message"])
+        ok,c=app.agent_pair({"code":r["pairing_code"],
+                             "hostname":"study-pc","os":"Windows 11",
+                             "agent_version":"0.3.0"},
+                            "1.2.3.4","https://nas:8448")
+        self.assertEqual(c,200); self.assertEqual(ok["kind"],"reconnect")
+        self.assertEqual(ok["token"],self.plain)  # existing, not new
+        self.assertEqual(len(app.load_config()["agent_tokens"]),1)
+        again,c=app.agent_pair({"code":r["pairing_code"]},
+                               "1.2.3.4","https://nas:8448")
+        self.assertEqual(c,403)  # single use
+        rec=app.authenticate_agent(app.load_config(),ok["token"])
+        r2,c=self._reg(rec,agent_id="install-3-fresh")
+        self.assertEqual(c,200)
+        self.assertEqual(len(app.load_config()["cameras"]),1)
+        self.assertEqual(r2["cameras"][0]["id"],cam_id)
+        self.assertIn("agent_reconnect_redeem",
+                      str(app.load_config()["audit"]))
+        self.assertNotIn(self.plain,str(app.load_config()["audit"]))
+    def test_reconnect_legacy_rotates_same_record_no_duplicate(self):
+        self._reg(self.rec)
+        cam_id=app.load_config()["cameras"][0]["id"]
+        cfg=app.load_config()
+        cfg["agent_tokens"][0].pop("token_enc",None)  # legacy hash-only
+        app.save_config(cfg)
+        r=app.agent_token_action({"action":"reconnect_create","id":self.id})
+        ok,c=app.agent_pair({"code":r["pairing_code"],
+                             "hostname":"study-pc"},"1.2.3.4","https://nas")
+        self.assertEqual(c,200); self.assertTrue(ok["rotated"])
+        self.assertNotEqual(ok["token"],self.plain)
+        self.assertIsNone(app.authenticate_agent(app.load_config(),self.plain))
+        rec=app.authenticate_agent(app.load_config(),ok["token"])
+        self.assertEqual(rec["id"],self.id)  # same record/token_id
+        r2,c=self._reg(rec,agent_id="install-4-fresh")
+        self.assertEqual(c,200)
+        self.assertEqual(len(app.load_config()["cameras"]),1)
+        self.assertEqual(r2["cameras"][0]["id"],cam_id)
+    def test_pair_new_same_pc_active_conflict_no_duplicate(self):
+        self._reg(self.rec)
+        # user mistakenly pairs same PC as a NEW desktop
+        pr=app.agent_token_action({"action":"pair_create","label":"Study PC"})
+        ok,c=app.agent_pair({"code":pr["pairing_code"],
+                             "hostname":"study-pc"},"1.2.3.4","https://nas")
+        self.assertEqual(c,200)
+        rec2=app.authenticate_agent(app.load_config(),ok["token"])
+        r,c=self._reg(rec2,agent_id="install-5-fresh")
+        self.assertEqual(c,409); self.assertEqual(r["error"],"desktop_conflict")
+        self.assertIn("Reconnect this PC",r["message"])
+        self.assertIn("Study PC",r["message"])
+        self.assertEqual(len(app.load_config()["cameras"]),1)
+    def test_revoked_old_pair_new_reassigns_same_camera(self):
+        self._reg(self.rec)
+        cam_id=app.load_config()["cameras"][0]["id"]
+        app.agent_token_action({"action":"revoke","id":self.id})
+        pr=app.agent_token_action({"action":"pair_create",
+                                   "label":"Study PC replacement"})
+        ok,c=app.agent_pair({"code":pr["pairing_code"],
+                             "hostname":"study-pc"},"1.2.3.4","https://nas")
+        self.assertEqual(c,200)
+        rec2=app.authenticate_agent(app.load_config(),ok["token"])
+        r,c=self._reg(rec2,agent_id="install-6-fresh")
+        self.assertEqual(c,200)
+        cams=app.load_config()["cameras"]
+        self.assertEqual(len(cams),1)
+        self.assertEqual(cams[0]["id"],cam_id)  # recordings preserved
+        self.assertEqual(cams[0]["agent_token_id"],rec2["id"])
+        self.assertEqual(cams[0]["agent_id"],"install-6-fresh")
+    def test_reconnect_bound_device_id_changed(self):
+        self._reg(self.rec)
+        cam_id=app.load_config()["cameras"][0]["id"]
+        r=app.agent_token_action({"action":"reconnect_create","id":self.id})
+        ok,c=app.agent_pair({"code":r["pairing_code"],
+                             "hostname":"study-pc"},"1.2.3.4","https://nas")
+        self.assertEqual(c,200)
+        rec=app.authenticate_agent(app.load_config(),ok["token"])
+        # driver enumeration changed device_id format after reinstall
+        r2,c=self._reg(rec,agent_id="install-7-fresh",
+                       device_id="opencv:0",name="Study webcam")
+        self.assertEqual(c,200)
+        cams=app.load_config()["cameras"]
+        self.assertEqual(len(cams),1)
+        self.assertEqual(cams[0]["id"],cam_id)
+        self.assertEqual(cams[0]["agent_device_id"],"opencv:0")
+    def test_reconnect_ui_wording(self):
+        for needle in ("Reconnect this PC","reconnectDesktop",
+                       "Connection lost","kept data",
+                       "Generate NEW</b> only if the token is",
+                       "no\nduplicate","Already belongs"):
+            self.assertIn(needle.replace("\n"," "),app.PAGE.replace("\n"," "))
+        agent=(Path(__file__).resolve().parent.parent/"agent"/
+               "kirranvr_agent.py").read_text()
+        for needle in ("Reconnect this PC","auto-reconnects",
+                       "existing token collected","no duplicate"):
+            self.assertIn(needle,agent)

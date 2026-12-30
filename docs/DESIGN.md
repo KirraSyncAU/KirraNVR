@@ -79,7 +79,13 @@ gatekeeper, credited upstream) remains possible under its MIT licence.
   Token-authenticated register/heartbeat/state/frame
   API (header auth, size/rate limits, JPEG validation, no token logging).
   Registration requires desktop-side confirmation and is idempotent by
-  agent install id + device id, creating a normal camera
+  reconnect identity (token+device, then agent install+device, then
+  cameras bound by a Reconnect-this-PC code), creating a normal camera.
+  Reconnect codes are bound to an existing token record and return that
+  desktop's token (legacy hash-only records rotate in place, cameras
+  keep token_id); same hostname+device under another active token is a
+  plain 409 conflict (use Reconnect, or revoke first for a replacement
+  PC — then the camera is reassigned preserving id/recordings).
   (`source_type=desktop_agent`). Live/snapshot serve the latest pushed
   frame with live/paused/stale/offline states; privacy pause drops the
   frame server-side. Recording pipes agent MJPEG frames through ffmpeg
