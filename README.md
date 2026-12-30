@@ -116,6 +116,12 @@ LAN claiming admin on an existing install.
   Recording sets minimum free GB (default 5), warn-below GB (default 15)
   and maximum recordings GB (0 = no cap); oldest finished segments delete
   first, the current recording is never touched, cleanups log to Alerts.
+- **🖥️ System tab** — mode (KirraNAS pool/share vs standalone local vs
+  container-labelled), host/version/uptime, CPU/memory/disk graphs,
+  recorder status and warnings.
+- **📁 Destination picker + ☁️ rclone** — test/switch recording folder
+  (local, mounted SMB/NFS share, rclone mount) preserving old recordings;
+  rclone mount or sync with local cache fallback.
 - **⚙️ Graphical configuration** — storage, retention slider, per-camera
   record mode and detection toggles, alerts webhook/email.
 - **🔐 KirraNAS login** — "Continue with KirraNAS" SSO / gatekeeper when

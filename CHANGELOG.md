@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.9 — System tab, destination picker, rclone (30 Dec 2026)
+- 🖥️ **System tab:** deployment mode, host/version/uptime, CPU/memory/disk graphs (1-minute samples, 3 h), camera/recorder status, ffmpeg, warnings.
+- 🏷️ **Mode detection:** KirraNAS app HDD figures labelled NAS host/pool/share; standalone labelled local disk; plain container labelled container filesystem — never presented as a physical HDD.
+- 📁 **Recording destination picker:** local folder / mounted network share / rclone mountpoint with Test (writable + free + timing) and Switch that preserves old recordings (still playable) and restarts recorders.
+- ☁️ **rclone:** connect remote folder by mount (VFS full cache) or background sync with local cache fallback — recording continues if the remote is down, sync retries hourly. Credentials stay in rclone's own config; KirraNVR uses remote names only.
+- Server-only — Desktop Agent stays 0.3.7, no rebuild. Publish after Rasel test.
+
 ## 0.3.8 — Storage loop guard + HDD banner (30 Dec 2026)
 - ♻️ **Loop recording:** configurable minimum free GB (default 5) and maximum recordings GB (0 = no cap) in Settings → Recording. When either limit is hit the oldest finished segments are deleted first — the segment currently recording is never touched, summary exports are never deleted. Runs every minute and on settings save, with a **Clean up oldest now** button; every cleanup is logged in 🔔 Alerts + audit.
 - 🟢🟡🔴 **HDD status banner** on the dashboard: disk total/used/free, recordings size, estimated days left at the current recording rate, and keep-days retention. Yellow (below configurable warn-below GB, default 15, or est. days under retention) is dismissible for the day; red (limit reached) stays until fixed.

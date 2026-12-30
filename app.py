@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.8"
+VERSION = "0.3.9"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 # Windows Desktop Agent BuildKit, bundled with the app and served from
 # Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
@@ -1884,6 +1884,16 @@ def camera_action(data):
             msg+=" "+guard_result["message"]
         if applied: msg+=f" Keep {cfg['retention_days']} days applied to {applied} camera(s)."
         return {"ok":True,"message":msg}
+    if act == "destination_test":
+        return destination_test(data.get("path",""))
+    if act == "destination_switch":
+        return destination_switch(cfg, data.get("path",""))
+    if act == "rclone_test":
+        return rclone_test(cfg, data.get("remote",""), data.get("path",""))
+    if act == "rclone_connect":
+        return rclone_connect(cfg, data)
+    if act == "rclone_sync":
+        r=rclone_sync_now(cfg); return {"ok":r["ok"],"message":r["message"],"rclone":rclone_status(cfg)}
     if act == "storage_cleanup":
         r=apply_storage_guard(cfg)
         return {"ok":True,"message":r["message"],"storage":storage_status(cfg)}
@@ -3136,6 +3146,31 @@ def apply_retention(cfg=None, now=None):
                 f.unlink(); removed += 1
     return removed
 
+def deployment_mode(cfg=None):
+    """KirraNAS app vs standalone (Rasel 30 Dec): in KirraNAS the HDD
+    figures are the NAS host/pool/share the recordings live on, never
+    a container overlay. Standalone shows the local disk; a plain
+    container fallback is labelled as container filesystem, never
+    presented as a physical HDD."""
+    cfg = cfg or load_config()
+    oidc = cfg.get("oidc") or {}
+    in_kirranas = bool(os.environ.get("KIRRANVR_OIDC_ISSUER") or
+                       os.environ.get("KIRRANAS_HOST") or
+                       oidc.get("issuer") or cfg.get("kirranas_integrated"))
+    in_container = Path("/.dockerenv").exists() or os.environ.get("container")
+    path = str(cfg.get("storage_path","/srv/kirranvr"))
+    if in_kirranas:
+        return {"mode":"kirranas","label":"KirraNAS app",
+                "hdd_label":f"NAS host / pool / share ({path})",
+                "note":"HDD figures are the KirraNAS host pool/share your recordings live on — not a container disk."}
+    if in_container:
+        return {"mode":"container","label":"Standalone (container)",
+                "hdd_label":f"Container filesystem ({path}) — not a physical HDD",
+                "note":"Running in a container without KirraNAS integration: figures are the container filesystem. Mount a pool/share folder as the recording destination for true HDD figures."}
+    return {"mode":"standalone","label":"Standalone",
+            "hdd_label":f"Local disk ({path})",
+            "note":"HDD figures are this host's local disk holding the recordings."}
+
 # ------------------------------------------------- storage loop guard
 # Rasel 30 Dec 2026: recordings must loop like a real NVR — never fill
 # the disk. Configurable minimum free space + maximum recordings size;
@@ -3226,7 +3261,7 @@ def storage_status(cfg=None, now=None):
     else: level = "green"
     if level == "yellow" and state == "ok":
         msg = "🟡 HDD space is getting low — loop guard will delete oldest recordings before the disk fills."
-    return {"guard":guard, "level":level, "retention_days":retention,
+    return {"guard":guard, "deployment":deployment_mode(cfg), "level":level, "retention_days":retention,
             "daily_recordings_bytes":daily, "est_days_left":est_days,
             "path":str(base), "disk_total_bytes":total,
             "disk_free_bytes":free, "disk_used_bytes":max(0,total-free),
@@ -3315,14 +3350,19 @@ def list_recordings(cfg=None, camera_id="", date=""):
     cleanup_empty_recordings(cfg)
     for cam in cfg["cameras"]:
         if camera_id and cam["id"] != camera_id: continue
-        folder = recording_dir(cfg,cam)
-        if not folder.exists(): continue
-        for f in sorted(folder.glob("*.mp4"), reverse=True):
+        folders=[recording_dir(cfg,cam)]+[Path(prev)/recording_dir(cfg,cam).name
+            for prev in (cfg.get("previous_storage_paths") or [])]
+        seen=set()
+        for folder in folders:
+         if not folder.exists(): continue
+         for f in sorted(folder.glob("*.mp4"), reverse=True):
+            if f.name in seen: continue
             m = re.match(r"(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})\.mp4$", f.name)
             if date and m and m.group(1) != date: continue
             try: size = f.stat().st_size
             except OSError: continue
             if size < 1024: continue
+            seen.add(f.name)
             out.append({"camera":cam["name"],"camera_id":cam["id"],"file":f.name,
                         "date":m.group(1) if m else "","time":f"{m.group(2)}:{m.group(3)}:{m.group(4)}" if m else "",
                         "size_mb":round(size/1048576,1),"size_bytes":size,
@@ -3336,8 +3376,11 @@ def recording_file(cfg, camera_id, filename):
         return None
     for cam in cfg["cameras"]:
         if cam["id"] == camera_id:
-            f = recording_dir(cfg,cam)/filename
-            if f.is_file() and f.stat().st_size >= 1024: return f
+            folders=[recording_dir(cfg,cam)]+[Path(prev)/recording_dir(cfg,cam).name
+                for prev in (cfg.get("previous_storage_paths") or [])]
+            for folder in folders:
+                f = folder/filename
+                if f.is_file() and f.stat().st_size >= 1024: return f
             return None
     return None
 
@@ -3634,12 +3677,12 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .hddBanner.red{background:#571f2b;border:1px solid #ff6b81;font-weight:600}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.8</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.9</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
 <button data-tab=playback>🎞️ Playback</button><button data-tab=alerts>🔔 Alerts</button>
-<button data-tab=settings>⚙️ Settings</button><button data-tab=help>❓ Help</button></nav>
+<button data-tab=system onclick=loadSystem()>🖥️ System</button><button data-tab=settings>⚙️ Settings</button><button data-tab=help>❓ Help</button></nav>
 <span style=flex:1></span><span class=muted id=who></span><a href=/logout style=color:#e8b64c>Logout</a></header>
 <main>
 <div id=hddBanner></div>
@@ -3812,6 +3855,12 @@ compromised.</p></div>
 <div class=card><h2 style=margin-top:0>🔔 Alerts</h2><div id=alertsList class=muted>Loading…</div>
 <p class=muted>Motion/person/vehicle AI arrives phase 2 (local). Offline alerts use webhook/email in Settings.</p></div></section>
 
+<section class=tabpane id=pane-system>
+<div class=card><h2 style=margin-top:0>🖥️ System</h2><div id=sysInfo class=muted>Loading…</div>
+<div class=row><canvas id=sysCpu width=320 height=90></canvas><canvas id=sysMem width=320 height=90></canvas><canvas id=sysDisk width=320 height=90></canvas></div>
+<p class=muted>Graphs: CPU % · Memory % · Free GB (sampled every minute, last 3 hours).</p>
+<div id=sysWarnings></div><button class=ghost onclick=loadSystem()>↻ Refresh</button></div></section>
+
 <section class=tabpane id=pane-settings>
 <nav class=tabs id=setTabs><button data-stab=rec class=on>Recording</button>
 <button data-stab=users>👥 Users</button>
@@ -3834,6 +3883,23 @@ compromised.</p></div>
 <button class=ghost onclick=storageCleanupNow()>♻️ Clean up oldest now</button></div>
 <p class=muted>Loop recording: when free space falls below your minimum <b>or</b> recordings pass your maximum, the <b>oldest finished segments are deleted first</b> — the segment currently recording is never touched. Every cleanup is logged in <b>🔔 Alerts</b>. Keep-days retention below still applies as well.</p>
 <p class=muted>Each camera below has its own <b>Keep days</b>, which overrides the default above — moving the slider alone does not change existing cameras. Per-camera <b>Quality</b> (Original / H.265 / Web 720p) is on each camera card; the same settings in the KirraNAS KirraNVR module sync here automatically.</p>
+<h4>📁 Recording destination</h4>
+<div class=row><label>Destination folder</label><input id=destPath size=36 placeholder="/srv/pool/kirranvr or /mnt/share/kirranvr">
+<button class=ghost onclick=destTest()>🧪 Test destination</button>
+<button onclick=destSwitch()>✅ Switch destination</button></div>
+<p class=muted>Local pool folder, a mounted network share (SMB/NFS mounted under /mnt), or an rclone mountpoint. <b>Test</b> checks writable + free space first. Switching <b>preserves old recordings</b> where they are — they stay playable — and restarts recorders onto the new folder.</p>
+<div id=destMsg class=muted></div>
+<h4>☁️ rclone remote folder</h4>
+<div id=rcloneInfo class=muted>Loading…</div>
+<div class=row><label><input type=checkbox id=rcEnabled> Connect rclone</label>
+<label>Remote</label><select id=rcRemote></select>
+<label>Remote folder</label><input id=rcPath size=18 value=kirranvr>
+<label>Mode</label><select id=rcMode><option value=sync>Sync (local cache fallback)</option><option value=mount>Mount</option></select>
+<label>Mountpoint</label><input id=rcMount size=22 value=/mnt/kirranvr-rclone></div>
+<div class=row><button class=ghost onclick=rcloneTest()>🧪 Test remote</button>
+<button onclick=rcloneConnect()>☁️ Connect / save</button>
+<button class=ghost onclick=rcloneSync()>↻ Sync now</button></div>
+<p class=muted>Credentials stay in rclone's own config (<code>rclone config</code> on the host) — KirraNVR only uses the remote name. <b>Sync</b> copies recordings in the background; if the remote is down, recording continues to the local cache and sync retries. <b>Mount</b> makes the remote a folder you can pick as the destination above.</p>
 <div id=camSettings></div></div>
 <div class=card id=stab-users style=display:none><h3>👥 Users &amp; roles</h3>
 <p class=muted><b>Admin</b> manages cameras, settings, tokens and users. <b>Operator</b> can watch,
@@ -3875,6 +3941,8 @@ Very weak passwords are blocked; Fair is warned but allowed.</p></div>
 <button data-htab=guide>User guide</button><button data-htab=trouble>Troubleshooting</button>
 <button data-htab=about>⭐ About</button></nav>
 <div class=card id=htab-start><h3>Getting started</h3>
+<p><b>🖥️ System tab:</b> host, version, uptime, CPU/memory/disk graphs, recording status and warnings. In KirraNAS the HDD figures are labelled as the NAS host/pool/share; standalone shows the local disk; a plain container is labelled container filesystem, never a physical HDD.</p>
+<p><b>📁 Destination &amp; ☁️ rclone:</b> Settings → Recording picks local/share/rclone-mount destination with Test + Switch (old recordings preserved). rclone sync keeps a local cache fallback so recording never stops if the remote is down.</p>
 <p><b>🟢🟡🔴 HDD banner:</b> green = healthy, yellow = space getting low (Dismiss hides it for today), red = limit reached and stays until fixed. It shows total/used/free, recordings size, estimated days left and keep-days. Change thresholds in <b>⚙️ Settings → Recording</b>: minimum free GB (red, loop guard deletes oldest first), warn-below GB (yellow) and maximum recordings GB (0 = no cap). The segment currently recording is never deleted; cleanups appear in <b>🔔 Alerts</b>.</p>
 <p class=muted>1) <b>➕ Add camera → 🔍 Discover</b> finds cameras on your network (add other
 subnets like 192.168.22.0/24 if needed). 2) Pick a suggestion, enter the camera username/password
@@ -3908,7 +3976,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.8</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.9</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3920,6 +3988,10 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
+<p><b>What's new in 0.3.9</b></p><ul>
+<li>🖥️ <b>System tab:</b> host/version/uptime, CPU/memory/disk graphs, camera/recorder status and warnings in one place.</li>
+<li>📁 <b>Recording destination picker:</b> local folder, mounted network share or rclone mount — Test before switching; old recordings are preserved and stay playable.</li>
+<li>☁️ <b>rclone:</b> connect a remote folder by mount or background sync with local cache fallback (recording never stops if the remote is down). Credentials stay in rclone's own config.</li></ul>
 <p><b>What's new in 0.3.8</b></p><ul>
 <li>♻️ <b>Storage loop guard + HDD banner:</b> green/yellow/red banner shows disk total/used/free, recordings size, estimated days left and keep-days retention. Yellow can be dismissed, red stays until fixed. Set minimum free GB, yellow-warning GB and maximum recordings GB in Settings → Recording — oldest finished segments delete first, the current recording is never touched, every cleanup is logged in Alerts.</li></ul>
 <p><b>What's new in 0.3.7</b></p>
@@ -3940,7 +4012,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.8</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.9</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -3992,7 +4064,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.8',appBuild='';
+let appVersion='0.3.9',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -4186,7 +4258,7 @@ async function load(){const s=await api('/api/state');myRole=s.role||'viewer';re
  $('#verChip').textContent='KirraNVR '+appVersion;$('#footVer').textContent=appVersion;
  $('#aboutVer').textContent=appVersion;
  $('#aboutBuild').textContent=appBuild?('Build '+appBuild):'';
- $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;renderStorage(s.storage_status);
+ $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;renderStorage(s.storage_status);if(!$('#destPath').value)$('#destPath').value=s.storage_path;if(s.role==='admin')api('/api/system').then(r=>{if(r.ok)renderRclone(r.rclone);});
  $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
  gridCols=(s.layout&&s.layout.cols)||2;gridRows=(s.layout&&s.layout.rows)||0;
  const preset=gridCols+'x'+gridRows;
@@ -4597,8 +4669,8 @@ function renderHddBanner(st){const el=$('#hddBanner');if(!el||!st)return;
  const key='kirranvr-hdd-dismissed-'+new Date().toISOString().slice(0,10)+'-'+lvl;
  if(lvl==='yellow'&&localStorage.getItem(key)){el.innerHTML='';return;}
  const est=st.est_days_left==null?'—':(st.est_days_left>=365?'365+':st.est_days_left);
- const icon=lvl==='red'?'🔴':lvl==='yellow'?'🟡':'🟢';
- el.innerHTML='<div class="hddBanner '+lvl+'"><span>'+icon+' <b>HDD</b> '+fmtGb(st.disk_used_bytes)+' used / '
+ const icon=lvl==='red'?'🔴':lvl==='yellow'?'🟡':'🟢';const hddLbl=(st.deployment&&st.deployment.hdd_label)||'HDD';
+ el.innerHTML='<div class="hddBanner '+lvl+'"><span>'+icon+' <b>'+esc(hddLbl)+'</b> '+fmtGb(st.disk_used_bytes)+' used / '
   +fmtGb(st.disk_total_bytes)+' total · <b>'+fmtGb(st.disk_free_bytes)+' free</b> · 🎞️ Recordings '
   +fmtGb(st.recordings_bytes)+' · 📅 Est. <b>'+est+' days</b> left at current rate · Keep '
   +st.retention_days+' days</span><span style=flex:1></span>'
@@ -4609,6 +4681,50 @@ function dismissHddBanner(){const key='kirranvr-hdd-dismissed-'+new Date().toISO
  localStorage.setItem(key,'1');$('#hddBanner').innerHTML='';}
 async function storageCleanupNow(){const r=await api('/api/cameras',{action:'storage_cleanup'});
  notify(r);if(r.storage)renderStorage(r.storage);load();}
+function drawGraph(id,vals,label,color){const c=document.getElementById(id);if(!c)return;
+ const x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);
+ x.fillStyle='#cbbcff';x.font='12px sans-serif';x.fillText(label,6,14);
+ if(vals.length<2){x.fillText('collecting…',6,34);return;}
+ const mx=Math.max(...vals,1),mn=Math.min(...vals,0);
+ x.strokeStyle=color;x.lineWidth=2;x.beginPath();
+ vals.forEach((v,i)=>{const px=6+i*(c.width-12)/(vals.length-1);
+  const py=c.height-8-((v-mn)/(mx-mn||1))*(c.height-34);
+  i?x.lineTo(px,py):x.moveTo(px,py);});x.stroke();
+ x.fillText('now '+vals[vals.length-1]+' · max '+mx,6,c.height-0+0);}
+async function loadSystem(){const r=await api('/api/system');const el=$('#sysInfo');
+ if(!r.ok){el.textContent=r.error||'Admin only.';return;}
+ const st=r.storage,dep=r.deployment||{};
+ el.innerHTML='<b>'+esc(dep.label||'')+'</b> · '+esc(dep.hdd_label||'')+'<br><span class=muted>'+esc(dep.note||'')+'</span>'
+ +'<br>KirraNVR <b>'+esc(r.version)+'</b>'+(r.build?' build '+esc(r.build):'')+' · Host <b>'+esc(r.hostname)+'</b> ('+esc((r.ips||[]).join(', '))+') · '+esc(r.platform)+' · Python '+esc(r.python)
+ +'<br>Uptime '+Math.floor(r.uptime_s/3600)+'h '+Math.floor(r.uptime_s%3600/60)+'m · CPU load '+r.load1+' on '+r.cpus+' cores ('+r.sample.cpu_pct+'%) · Memory '+fmtGb(r.mem_total_bytes-r.mem_available_bytes)+' / '+fmtGb(r.mem_total_bytes)
+ +'<br>💽 '+esc(dep.hdd_label||'HDD')+': '+fmtGb(st.disk_used_bytes)+' used / '+fmtGb(st.disk_total_bytes)+' · <b>'+fmtGb(st.disk_free_bytes)+' free</b> · 🎞️ Recordings '+fmtGb(st.recordings_bytes)+' · Est. '+(st.est_days_left==null?'—':st.est_days_left)+' days · Keep '+st.retention_days+' days'
+ +'<br>📹 Cameras '+r.cameras+' · 🔴 Recording '+r.recording+' · ffmpeg: '+esc(r.ffmpeg||'not installed')
+ +'<br>📁 Destination <b>'+esc(r.destination)+'</b>'+((r.previous_destinations||[]).length?' · previous (preserved): '+esc(r.previous_destinations.join(', ')):'')
+ +'<br>☁️ rclone: '+(r.rclone.installed?esc(r.rclone.state)+' '+esc(r.rclone.message||'')+(r.rclone.last_sync?' · last sync '+esc(r.rclone.last_sync):''):'not installed');
+ $('#sysWarnings').innerHTML=(r.warnings||[]).length?r.warnings.map(w=>'<div class="hddBanner red">'+esc(w)+'</div>').join(''):'<div class="hddBanner green">✅ No warnings.</div>';
+ const h=r.history||[];
+ drawGraph('sysCpu',h.map(x=>x.cpu_pct),'CPU %','#7ee787');
+ drawGraph('sysMem',h.map(x=>x.mem_pct),'Memory %','#e8b64c');
+ drawGraph('sysDisk',h.map(x=>x.free_gb),'Free GB','#6cb6ff');
+ renderRclone(r.rclone);$('#destPath').value=r.destination;}
+function renderRclone(rc){if(!rc)return;const el=$('#rcloneInfo');
+ el.innerHTML=rc.installed?('rclone installed · remotes: '+esc((rc.remotes||[]).join(', ')||'none yet — run rclone config on the host')+' · state <b>'+esc(rc.state)+'</b> '+esc(rc.message||'')+(rc.last_sync?' · last sync '+esc(rc.last_sync):''))
+  :esc(rc.install_hint);
+ const sel=$('#rcRemote');const cur=rc.config.remote;
+ sel.innerHTML=(rc.remotes||[]).map(x=>'<option'+(x===cur?' selected':'')+'>'+esc(x)+'</option>').join('')
+  +(cur&&!(rc.remotes||[]).includes(cur)?'<option selected>'+esc(cur)+'</option>':'');
+ $('#rcEnabled').checked=!!rc.config.enabled;$('#rcPath').value=rc.config.path||'kirranvr';
+ $('#rcMode').value=rc.config.mode||'sync';$('#rcMount').value=rc.config.mountpoint||'/mnt/kirranvr-rclone';}
+async function destTest(){const r=await api('/api/cameras',{action:'destination_test',path:$('#destPath').value});
+ $('#destMsg').textContent=r.message||r.error||'';notify(r);}
+async function destSwitch(){if(!await confirmDlg('Switch recording destination to '+$('#destPath').value+'? Old recordings are preserved and stay playable.','Switch destination'))return;
+ const r=await api('/api/cameras',{action:'destination_switch',path:$('#destPath').value});
+ $('#destMsg').textContent=r.message||r.error||'';notify(r);if(r.ok){$('#storage').value=$('#destPath').value;load();}}
+async function rcloneTest(){const r=await api('/api/cameras',{action:'rclone_test',remote:$('#rcRemote').value,path:$('#rcPath').value});notify(r);}
+async function rcloneConnect(){const r=await api('/api/cameras',{action:'rclone_connect',
+ enabled:$('#rcEnabled').checked?'1':'0',remote:$('#rcRemote').value,path:$('#rcPath').value,
+ mode:$('#rcMode').value,mountpoint:$('#rcMount').value});notify(r);if(r.rclone)renderRclone(r.rclone);}
+async function rcloneSync(){const r=await api('/api/cameras',{action:'rclone_sync'});notify(r);if(r.rclone)renderRclone(r.rclone);}
 async function saveSettings(applyAll){const r=await api('/api/cameras',{action:'settings',
  storage_path:$('#storage').value,retention_days:$('#retention').value,
  storage_guard_enabled:$('#guardEnabled').checked?'1':'0',
@@ -4922,6 +5038,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok":False,"error":"Admin only."},403)
             q=parse_qs(urlparse(self.path).query)
             return self.send_json(browse_dirs(q.get("path",[""])[0]))
+        if path == "/api/system":
+            if not can(self.session(),"admin"):
+                return self.send_json({"ok":False,"error":"Admin only."},403)
+            return self.send_json({"ok":True,**system_info(cfg)})
         if path == "/api/recordings":
             q=parse_qs(urlparse(self.path).query)
             recs=list_recordings(cfg,q.get("camera",[""])[0],q.get("date",[""])[0])
@@ -5192,6 +5312,241 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(stop_recording(cam["id"]))
         return self.send_json({"error":"not found"},404)
 
+# ------------------------------------------- System tab + destinations
+# Rasel 30 Dec 2026: System info/status/graphs/warnings; recording
+# destination picker (local / network share / rclone remote) with test
+# + switch preserving old recordings; rclone mount or sync with local
+# cache fallback. rclone credentials stay in rclone's own config —
+# KirraNVR only uses remote NAMES, never sees secrets.
+_STARTED = time.time()
+_SYS_HISTORY = []          # [{t,cpu,mem_pct,free_gb,rec_gb}]
+_RCLONE_PROC = {"proc":None, "state":"off", "message":"", "last_sync":""}
+
+def _mem_info():
+    total = avail = 0
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"): total = int(line.split()[1])*1024
+            if line.startswith("MemAvailable:"): avail = int(line.split()[1])*1024
+    except Exception: pass
+    return total, avail
+
+def system_sample(cfg=None):
+    cfg = cfg or load_config()
+    try: load1 = os.getloadavg()[0]
+    except Exception: load1 = 0.0
+    cpus = os.cpu_count() or 1
+    total, avail = _mem_info()
+    st = storage_status(cfg)
+    sample = {"t":int(time.time()), "cpu_pct":round(min(100,load1/cpus*100),1),
+              "mem_pct":round((total-avail)/total*100,1) if total else 0,
+              "free_gb":round(st["disk_free_bytes"]/1024**3,2),
+              "rec_gb":round(st["recordings_bytes"]/1024**3,2)}
+    if not _SYS_HISTORY or sample["t"]-_SYS_HISTORY[-1]["t"] >= 50:
+        _SYS_HISTORY.append(sample); del _SYS_HISTORY[:-180]
+    return sample
+
+def rclone_cfg(cfg=None):
+    cfg = cfg or load_config()
+    raw = cfg.get("rclone") if isinstance(cfg.get("rclone"),dict) else {}
+    return {"enabled":bool(raw.get("enabled")), "remote":str(raw.get("remote",""))[:80],
+            "path":str(raw.get("path","kirranvr"))[:200],
+            "mode":raw.get("mode") if raw.get("mode") in ("mount","sync") else "sync",
+            "mountpoint":str(raw.get("mountpoint","/mnt/kirranvr-rclone"))[:200],
+            "cache_dir":str(raw.get("cache_dir",""))[:200]}
+
+def rclone_status(cfg=None):
+    cfg = cfg or load_config(); rc = rclone_cfg(cfg)
+    exe = shutil.which("rclone")
+    remotes = []
+    if exe:
+        try:
+            out = subprocess.run([exe,"listremotes"],capture_output=True,
+                                 text=True,timeout=10)
+            remotes = [r.rstrip(":") for r in out.stdout.splitlines() if r.strip()]
+        except Exception: pass
+    proc = _RCLONE_PROC.get("proc")
+    mounted = bool(proc and proc.poll() is None)
+    return {"installed":bool(exe), "remotes":remotes, "config":rc,
+            "state":"mounted" if mounted else _RCLONE_PROC.get("state","off"),
+            "message":_RCLONE_PROC.get("message",""),
+            "last_sync":_RCLONE_PROC.get("last_sync",""),
+            "install_hint":"" if exe else
+              "rclone is not installed on this host. Install it (apt install rclone / rclone.org), run `rclone config` once to connect your cloud/share, then pick the remote here. KirraNVR never sees your cloud password."}
+
+def rclone_test(cfg=None, remote="", path=""):
+    cfg = cfg or load_config(); rc = rclone_cfg(cfg)
+    remote = (remote or rc["remote"]).strip().rstrip(":")
+    path = (path if path != "" else rc["path"]).strip("/")
+    exe = shutil.which("rclone")
+    if not exe: return {"ok":False,"error":"rclone is not installed on this host — see install hint."}
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", remote or ""):
+        return {"ok":False,"error":"Pick an rclone remote first (run `rclone config` on the host to create one)."}
+    t0 = time.time()
+    try:
+        out = subprocess.run([exe,"lsd",f"{remote}:{path}","--max-depth","1"],
+                             capture_output=True,text=True,timeout=30)
+    except subprocess.TimeoutExpired:
+        return {"ok":False,"error":f"rclone remote {remote}: timed out — check network/credentials in `rclone config`."}
+    if out.returncode != 0:
+        return {"ok":False,"error":f"Cannot reach {remote}:{path} — {(out.stderr or out.stdout).strip()[:200]}"}
+    return {"ok":True,"message":f"✅ rclone {remote}:{path} reachable in {time.time()-t0:.1f}s.",
+            "folders":len([l for l in out.stdout.splitlines() if l.strip()])}
+
+def rclone_connect(cfg, data):
+    """Save rclone settings and start mount or sync. Local recordings
+    are the cache: if the remote is down, recording continues locally
+    and sync retries — nothing is lost."""
+    rc = {"enabled":data.get("enabled") not in (False,"0",0,"off"),
+          "remote":str(data.get("remote","")).strip().rstrip(":")[:80],
+          "path":str(data.get("path","kirranvr")).strip("/")[:200],
+          "mode":data.get("mode") if data.get("mode") in ("mount","sync") else "sync",
+          "mountpoint":str(data.get("mountpoint","/mnt/kirranvr-rclone"))[:200],
+          "cache_dir":str(data.get("cache_dir","")).strip()[:200]}
+    cfg["rclone"] = rc; save_config(cfg)
+    audit_log(cfg,"rclone_connect",{"remote":rc["remote"],"mode":rc["mode"],
+                                    "enabled":rc["enabled"]}); save_config(cfg)
+    if not rc["enabled"]:
+        _rclone_stop(); return {"ok":True,"message":"rclone disconnected. Recordings stay on the local destination.",
+                                "rclone":rclone_status(cfg)}
+    test = rclone_test(cfg, rc["remote"], rc["path"])
+    if not test["ok"]:
+        _RCLONE_PROC.update(state="error",message=test["error"])
+        return {"ok":False,"error":test["error"]+" Settings saved — recording continues to the local cache and will sync when the remote is back.",
+                "rclone":rclone_status(cfg)}
+    if rc["mode"] == "mount":
+        r = _rclone_mount(cfg, rc)
+        return {**r, "rclone":rclone_status(cfg)}
+    r = rclone_sync_now(cfg)
+    return {"ok":True,"message":"✅ rclone sync connected. "+r["message"],
+            "rclone":rclone_status(cfg)}
+
+def _rclone_stop():
+    proc = _RCLONE_PROC.get("proc")
+    if proc and proc.poll() is None: proc.terminate()
+    _RCLONE_PROC.update(proc=None,state="off",message="")
+
+def _rclone_mount(cfg, rc):
+    exe = shutil.which("rclone"); mp = Path(rc["mountpoint"])
+    cache = rc["cache_dir"] or str(Path(cfg.get("storage_path","/srv/kirranvr"))/".rclone-cache")
+    try: mp.mkdir(parents=True,exist_ok=True); Path(cache).mkdir(parents=True,exist_ok=True)
+    except OSError as ex:
+        return {"ok":False,"error":f"Cannot create mountpoint/cache: {ex}"}
+    _rclone_stop()
+    proc = subprocess.Popen([exe,"mount",f"{rc['remote']}:{rc['path']}",str(mp),
+        "--vfs-cache-mode","full","--cache-dir",cache,"--dir-cache-time","10s"],
+        stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    _RCLONE_PROC.update(proc=proc,state="mounted",
+        message=f"Mounted {rc['remote']}:{rc['path']} at {mp} (local cache {cache}).")
+    return {"ok":True,"message":"✅ "+_RCLONE_PROC["message"]+
+            " Pick that mountpoint as the recording destination to record straight to it."}
+
+def rclone_sync_now(cfg=None):
+    cfg = cfg or load_config(); rc = rclone_cfg(cfg)
+    if not rc["enabled"] or rc["mode"] != "sync":
+        return {"ok":True,"message":"rclone sync off."}
+    exe = shutil.which("rclone")
+    if not exe:
+        _RCLONE_PROC.update(state="error",message="rclone not installed — recordings safe in local cache.")
+        return {"ok":False,"message":_RCLONE_PROC["message"]}
+    src = cfg.get("storage_path","/srv/kirranvr")
+    def run():
+        try:
+            out = subprocess.run([exe,"copy",src,f"{rc['remote']}:{rc['path']}",
+                                  "--exclude",".rclone-cache/**","--exclude",".summaries/**"],
+                                 capture_output=True,text=True,timeout=3600)
+            if out.returncode == 0:
+                _RCLONE_PROC.update(state="synced",message="Recordings synced to rclone remote.",
+                    last_sync=time.strftime("%Y-%m-%d %H:%M:%S"))
+            else:
+                _RCLONE_PROC.update(state="error",
+                    message="rclone sync failed — recordings safe in local cache, will retry. "+
+                            (out.stderr or "")[:160])
+        except Exception as ex:
+            _RCLONE_PROC.update(state="error",
+                message=f"rclone sync error ({ex}) — recordings safe in local cache, will retry.")
+    threading.Thread(target=run,daemon=True).start()
+    _RCLONE_PROC.update(state="syncing",message="Syncing recordings to rclone remote…")
+    return {"ok":True,"message":"Sync started in background; local cache keeps recording either way."}
+
+def destination_test(path):
+    """Test a recording destination folder (local, mounted SMB/NFS
+    share, or rclone mountpoint): exists/creatable, writable, free."""
+    path = (path or "").strip()
+    if not path: return {"ok":False,"error":"Enter or pick a destination folder first."}
+    if path.startswith("//") or path.startswith("\\\\"):
+        return {"ok":False,"error":"That is a network share address — mount it first (KirraNAS Shares / fstab to /mnt/…), then pick the mounted folder here. Or use rclone below."}
+    p = Path(path); t0 = time.time()
+    try:
+        p.mkdir(parents=True,exist_ok=True)
+        probe = p/".kirranvr-write-test"
+        probe.write_bytes(b"kirranvr"); probe.unlink()
+        du = shutil.disk_usage(p)
+    except OSError as ex:
+        return {"ok":False,"error":f"Cannot write to {path}: {ex.strerror or ex}. Check the share is mounted and permissions allow this user."}
+    return {"ok":True,"path":str(p),"free_bytes":du.free,"total_bytes":du.total,
+            "message":f"✅ {path} writable, {du.free/1024**3:.1f} GB free, test took {(time.time()-t0)*1000:.0f} ms."}
+
+def destination_switch(cfg, path):
+    """Switch recording destination. Old recordings are preserved in
+    place and stay playable (previous paths are searched too);
+    recorders restart onto the new folder."""
+    test = destination_test(path)
+    if not test["ok"]: return test
+    old = cfg.get("storage_path","/srv/kirranvr")
+    new = test["path"]
+    if new == old: return {"ok":True,"message":f"Already recording to {new}.","storage":storage_status(cfg)}
+    prev = cfg.get("previous_storage_paths") or []
+    if old not in prev: prev.append(old)
+    cfg["previous_storage_paths"] = prev[-5:]
+    cfg["storage_path"] = new
+    audit_log(cfg,"destination_switch",{"from":old,"to":new}); save_config(cfg)
+    restarted = 0
+    for cam in cfg["cameras"]:
+        if cam["id"] in RECORDERS and RECORDERS[cam["id"]].poll() is None:
+            stop_recording(cam["id"]); start_recording(cam,cfg,force=True); restarted += 1
+    return {"ok":True,"storage":storage_status(cfg),
+            "message":f"✅ Recording destination switched to {new}. {restarted} recorder(s) restarted. Old recordings preserved at {old} and still playable."}
+
+def system_info(cfg=None):
+    cfg = cfg or load_config()
+    sample = system_sample(cfg); st = storage_status(cfg)
+    total, avail = _mem_info()
+    ffmpeg = shutil.which("ffmpeg"); ffver = ""
+    if ffmpeg:
+        try:
+            out = subprocess.run([ffmpeg,"-version"],capture_output=True,text=True,timeout=10)
+            ffver = (out.stdout.splitlines() or [""])[0][:80]
+        except Exception: pass
+    cams = cfg.get("cameras",[])
+    recording = [c for c in cams if c["id"] in RECORDERS and RECORDERS[c["id"]].poll() is None]
+    errors = [{"camera":c["name"],"error":REC_HEALTH.get(c["id"],{}).get("last_error","")}
+              for c in cams if REC_HEALTH.get(c["id"],{}).get("state")=="error"]
+    warnings = []
+    if st["level"] != "green": warnings.append(st["message"])
+    if not ffmpeg: warnings.append("⚠️ ffmpeg not installed — recording/streaming unavailable.")
+    for e in errors: warnings.append(f"⚠️ {e['camera']}: {e['error']}")
+    rc = rclone_status(cfg)
+    if rc["config"]["enabled"] and rc["state"] == "error":
+        warnings.append("⚠️ rclone: "+rc["message"])
+    dest = destination_test(cfg.get("storage_path","/srv/kirranvr")) if not DEMO else {"ok":True}
+    if not dest["ok"]: warnings.append("⚠️ Recording destination: "+dest["error"])
+    try: ips = sorted({i[4][0] for i in socket.getaddrinfo(socket.gethostname(),None)
+                       if ":" not in i[4][0]})
+    except Exception: ips = []
+    return {"version":VERSION,"build":BUILD,"deployment":deployment_mode(cfg),"hostname":socket.gethostname(),
+            "platform":sys.platform,"python":sys.version.split()[0],
+            "uptime_s":int(time.time()-_STARTED),"cpus":os.cpu_count() or 1,
+            "load1":round(os.getloadavg()[0],2) if hasattr(os,"getloadavg") else 0,
+            "mem_total_bytes":total,"mem_available_bytes":avail,
+            "sample":sample,"history":list(_SYS_HISTORY),
+            "storage":st,"destination":cfg.get("storage_path","/srv/kirranvr"),
+            "previous_destinations":cfg.get("previous_storage_paths") or [],
+            "cameras":len(cams),"recording":len(recording),
+            "recorder_errors":errors,"ffmpeg":ffver or ("installed" if ffmpeg else ""),
+            "ips":ips,"rclone":rc,"warnings":warnings,
+            "alerts":alerts_list(cfg)[-10:]}
+
 BROWSE_ROOTS=("/srv","/mnt","/home")
 def browse_dirs(path=""):
     """Folder picker for Record-to: list sub-folders under pools/mounts/
@@ -5350,6 +5705,8 @@ def scheduler_loop():
                                          args=(dict(device),),
                                          daemon=True).start()
             apply_retention(cfg); cleanup_empty_recordings(cfg); apply_storage_guard(cfg)
+            system_sample(cfg)
+            if int(time.time()) % 3600 < 60: rclone_sync_now(cfg)
         except Exception:
             pass
         time.sleep(60)

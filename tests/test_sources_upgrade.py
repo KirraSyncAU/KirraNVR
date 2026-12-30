@@ -13,8 +13,8 @@ class SourcesTests(unittest.TestCase):
     def test_desktop_badge_live(self):
         self.assertIn("💻 Desktop Agent ·", app.PAGE)
     def test_version_consistent(self):
-        self.assertEqual(app.VERSION, "0.3.8")
-        self.assertEqual((ROOT/"VERSION").read_text().strip(), "0.3.8")
+        self.assertEqual(app.VERSION, "0.3.9")
+        self.assertEqual((ROOT/"VERSION").read_text().strip(), "0.3.9")
 class InstallerUpgradeTests(unittest.TestCase):
     def test_inno_upgrade_detection(self):
         iss = (ROOT/"agent/windows-installer/KirraNVRAgent.iss").read_text()

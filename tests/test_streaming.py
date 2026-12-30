@@ -39,7 +39,7 @@ class StreamingTests(unittest.TestCase):
             w,h = app._jpeg_size(jpeg.read_bytes())
             self.assertEqual((w,h),(320,240))
     def test_version(self):
-        self.assertEqual(app.VERSION, "0.3.8")
+        self.assertEqual(app.VERSION, "0.3.9")
         self.assertEqual(agent.AGENT_VERSION, "0.3.7")
 if __name__ == "__main__":
     unittest.main()

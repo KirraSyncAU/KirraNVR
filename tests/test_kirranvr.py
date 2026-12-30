@@ -883,7 +883,7 @@ class DesktopAgentServerTests(unittest.TestCase):
                       "Show existing","agentTokenList","KirraNAS does not mint"):
             self.assertIn(token,app.PAGE)
     def test_version_031(self):
-        self.assertEqual(app.VERSION,"0.3.8")
+        self.assertEqual(app.VERSION,"0.3.9")
 
 class DesktopAgentClientTests(unittest.TestCase):
     @classmethod
@@ -1061,7 +1061,7 @@ class HelpAboutTests(unittest.TestCase):
         page = app.PAGE
         for needle in ("data-tab=help", "❓ Help", "Getting started",
                        "User guide", "Troubleshooting", "⭐ About",
-                       "openHelp('about')", "KirraNVR 0.3.8",
+                       "openHelp('about')", "KirraNVR 0.3.9",
                        "Rasel Mahmud", "Ashi", "Arizrah",
                        "github.com/KirraSyncAU/KirraNVR",
                        "github.com/KirraSyncAU\"",
