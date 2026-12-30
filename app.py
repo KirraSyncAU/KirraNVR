@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.5"
+VERSION = "0.3.6"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 # Windows Desktop Agent BuildKit, bundled with the app and served from
 # Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
@@ -34,15 +34,15 @@ BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by instal
 # the raw-main URL is only a fallback for single-file (app.py-only)
 # installs that have no downloads/ folder beside them.
 AGENT_BUILDKIT = {
- "version":"0.3.5",
- "filename":"KirraNVRAgent-BuildKit-0.3.5.zip",
- "size":60464,
- "sha256":"314cb2e2b0caca8e6b45b8a6455502139719150f8b86b1c197e034c3d3a86df5",
+ "version":"0.3.6",
+ "filename":"KirraNVRAgent-BuildKit-0.3.6.zip",
+ "size":62995,
+ "sha256":"9951fc4ce84c690a5715513bf634e22289deb107ae97c312dd010962a743d0ec",
  "download_path":"/api/agent/buildkit/download",
  # In the repo the zip is stored base64 (.zip.b64): the GitHub push
  # path is UTF-8 only. A real .zip beside app.py wins when present.
  "fallback_url":("https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/"
-                 "main/downloads/KirraNVRAgent-BuildKit-0.3.5.zip.b64"),
+                 "main/downloads/KirraNVRAgent-BuildKit-0.3.6.zip.b64"),
 }
 def agent_buildkit_bytes():
     """Bundled BuildKit zip bytes (real .zip, else decoded .zip.b64),
@@ -1661,6 +1661,10 @@ def public_camera(cam):
         c["microphone_enabled"]=bool(cam.get("microphone_enabled"))
         c["microphone_muted"]=bool(cam.get("microphone_muted"))
         c["microphone_name"]=cam.get("microphone_name","")
+        _st=fr.get("stats") or {}
+        c["stream_profile"]=cam.get("stream_profile","balanced")
+        c["record_profile"]=cam.get("record_profile","high")
+        c["stream_stats"]=_st
         c["mic_live"]=bool(c["microphone_enabled"] and not c["microphone_muted"]
                            and au.get("ts") and time.time()-au["ts"]<5
                            and c["desktop_state"]=="live")
@@ -2610,6 +2614,10 @@ def agent_register(rec,data,client_ip=""):
             existing["microphone_enabled"]=bool(_mic.get("enabled"))
             existing["microphone_muted"]=bool(_mic.get("muted"))
             existing["microphone_name"]=str(_mic.get("name") or "")[:80]
+            if dev.get("stream_profile") in ("low","balanced","high","original"):
+                existing["stream_profile"]=dev["stream_profile"]
+            if dev.get("record_profile") in ("low","balanced","high","original"):
+                existing["record_profile"]=dev["record_profile"]
             bound=list(rec.get("reconnect_bound_camera_ids") or [])
             if existing["id"] in bound:
                 bound.remove(existing["id"])
@@ -2636,6 +2644,8 @@ def agent_register(rec,data,client_ip=""):
         cam["microphone_enabled"]=bool(_mic.get("enabled"))
         cam["microphone_muted"]=bool(_mic.get("muted"))
         cam["microphone_name"]=str(_mic.get("name") or "")[:80]
+        cam["stream_profile"]=dev.get("stream_profile") if dev.get("stream_profile") in ("low","balanced","high","original") else "balanced"
+        cam["record_profile"]=dev.get("record_profile") if dev.get("record_profile") in ("low","balanced","high","original") else "high"
         cfg["cameras"].append(cam)
         audit_log(cfg,"agent_camera_register",{"camera_id":cam["id"],
             "camera_name":cam["name"],"token_id":rec["id"]})
@@ -2686,7 +2696,18 @@ def agent_set_state(rec,data):
         DESKTOP_AUDIO.pop(cam["id"],None)  # and any buffered mic audio
         if cam["id"] in RECORDERS: stop_recording(cam["id"])
     return {"ok":True,"state":state},200
-def agent_ingest_frame(rec,device_id,jpeg):
+def _jpeg_size(jpeg):
+    i=2
+    while i+9<len(jpeg):
+        if jpeg[i]!=0xFF: i+=1; continue
+        marker=jpeg[i+1]
+        if marker in (0xC0,0xC1,0xC2):
+            h=(jpeg[i+5]<<8)+jpeg[i+6]; w=(jpeg[i+7]<<8)+jpeg[i+8]
+            return w,h
+        if marker in (0xD8,0x01) or 0xD0<=marker<=0xD7: i+=2; continue
+        ln=(jpeg[i+2]<<8)+jpeg[i+3]; i+=2+ln
+    return 0,0
+def agent_ingest_frame(rec,device_id,jpeg,frame_ts=0,profile=""):
     if not jpeg or len(jpeg)>AGENT_FRAME_MAX:
         return {"ok":False,"error":"Frame too large (max 2 MB)"},413
     if jpeg[:2]!=b"\xff\xd8" or jpeg[-2:]!=b"\xff\xd9":
@@ -2705,6 +2726,15 @@ def agent_ingest_frame(rec,device_id,jpeg):
     if fr.get("state") in ("paused","stopped"):
         return {"ok":False,"error":"Camera is paused on the desktop"},409
     fr.update(jpeg=jpeg,ts=now,state="live")
+    win=[x for x in fr.get("win",[]) if now-x[0]<5]
+    win.append((now,len(jpeg))); fr["win"]=win
+    w,h=_jpeg_size(jpeg)
+    fr["stats"]={"width":w,"height":h,
+        "resolution":f"{w}×{h}" if w else "",
+        "fps":round(len(win)/max(1.0,min(5.0,now-win[0][0]+0.001)),1) if len(win)>1 else 0,
+        "kbps":round(sum(x[1] for x in win)*8/max(1.0,min(5.0,now-win[0][0]+0.001))/1000),
+        "latency_ms":round(max(0.0,(now-frame_ts))*1000) if frame_ts else 0,
+        "profile":profile or cam.get("stream_profile","balanced")}
     return {"ok":True,"camera_id":cam["id"]},200
 
 def agent_ingest_audio(rec,device_id,pcm,seq=0):
@@ -3013,7 +3043,8 @@ def start_recording(cam, cfg=None, force=False):
                               stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=logf,
                               pass_fds=(_r,) if _audio else ())
         if _audio: os.close(_r)
-        RECORDERS[cam["id"]]=DesktopRecorder(cam,proc,audio_fd=_w).start()
+        _rfps={"low":5,"balanced":10,"high":15,"original":15}.get(cam.get("record_profile","high"),10)
+        RECORDERS[cam["id"]]=DesktopRecorder(cam,proc,fps=_rfps,audio_fd=_w).start()
         REC_BACKOFF.pop(cam["id"],None)
         REC_HEALTH[cam["id"]]={"state":"recording","since":time.time(),"last_error":"",
             "restarts":REC_HEALTH.get(cam["id"],{}).get("restarts",0),
@@ -3418,7 +3449,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .badge.src-sso{background:#1e3a5f;border-color:#2f5b8f}.badge.src-app{background:#1e4d33;border-color:#2f7d52}.badge.src-pam{background:#5a4a1e;border-color:#8f752f}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.5</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.6</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -3496,20 +3527,20 @@ desktop</b>, and Pause/Stop there stops it instantly (privacy). Tokens are gener
 KirraNVR (KirraNAS does not mint them) and stored encrypted; revoke any time.
 Configure the agent in its browser page:
 <b>http://127.0.0.1:8771/</b> on that desktop (tray → Configure opens it).</p>
-<div class=card style="margin:8px 0"><b>⬇️ Download Windows agent (BuildKit 0.3.5)</b>
+<div class=card style="margin:8px 0"><b>⬇️ Download Windows agent (BuildKit 0.3.6)</b>
 <p class=muted>Get the agent for a Windows PC straight from this KirraNVR — no
 GitHub trip needed. This download is the <b>BuildKit zip, not a ready-made
 EXE/MSI</b>: unzip it on that Windows computer and double-click
 <b>Build-All.cmd</b> — it installs what it needs (Python, Inno Setup, WiX,
 FFmpeg via winget) and builds the <b>Setup EXE and MSI</b> there; then run
 either installer. Upgrading keeps the saved config/token (no re-pair).</p>
-<div class=row><a href="/api/agent/buildkit/download" download><button>⬇️ Download Windows agent — KirraNVRAgent-BuildKit-0.3.5.zip</button></a>
-<span class=muted>Version <b>0.3.5</b> · 60,464 bytes (~57 KB) · <span id=agentBuildkitSource>bundled with this KirraNVR</span></span></div>
+<div class=row><a href="/api/agent/buildkit/download" download><button>⬇️ Download Windows agent — KirraNVRAgent-BuildKit-0.3.6.zip</button></a>
+<span class=muted>Version <b>0.3.6</b> · 62,995 bytes (~57 KB) · <span id=agentBuildkitSource>bundled with this KirraNVR</span></span></div>
 <div class=row><label>SHA256</label><input id=agentBuildkitSha readonly size=66
-value="314cb2e2b0caca8e6b45b8a6455502139719150f8b86b1c197e034c3d3a86df5">
+value="9951fc4ce84c690a5715513bf634e22289deb107ae97c312dd010962a743d0ec">
 <button class=ghost onclick=copyTextEl('agentBuildkitSha','SHA256 copied')>📋 Copy</button></div>
 <p class=muted>Check it on Windows (PowerShell):
-<code>Get-FileHash .\KirraNVRAgent-BuildKit-0.3.5.zip -Algorithm SHA256</code>
+<code>Get-FileHash .\KirraNVRAgent-BuildKit-0.3.6.zip -Algorithm SHA256</code>
 — it must match the SHA256 above before you build.</p>
 <p class=muted><b>Steps:</b> 1) Download + unzip on the Windows PC.
 2) Double-click <b>Build-All.cmd</b> and let it build the EXE/MSI.
@@ -3682,7 +3713,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.5</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.6</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3694,10 +3725,10 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.5</b></p>
+<p><b>What's new in 0.3.6</b></p>
 <ul class=muted>
-<li>⬇️ Download Windows agent in Sources → 💻 Desktop Agents — BuildKit 0.3.5 zip bundled in KirraNVR (version + SHA256 shown; Build-All.cmd builds the EXE/MSI)</li>
-<li>🛠️ Desktop Agent BuildKit 0.3.5 — Inno installer compile fix (upgrade/token preserved)</li>
+<li>⬇️ Download Windows agent in Sources → 💻 Desktop Agents — BuildKit 0.3.6 zip bundled in KirraNVR (version + SHA256 shown; Build-All.cmd builds the EXE/MSI)</li>
+<li>🛠️ Desktop Agent BuildKit 0.3.6 — Inno installer compile fix (upgrade/token preserved)</li>
 <li>📡 Sources menu — Other NVRs + 💻 Desktop Agents in one place; desktop cameras stay normal in Live/Playback with 💻 badge</li>
 <li>⬆️ Desktop Agent installer detects installed version and upgrades in place (config/token kept, no re-pair)</li>
 <li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
@@ -3712,7 +3743,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.5</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.6</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -3764,7 +3795,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.5',appBuild='';
+let appVersion='0.3.6',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -3876,6 +3907,7 @@ function renderLive(){
   <div class=row><b>⠿ ${esc(c.name)}</b><span class=muted>${c.source_nvr?'🗄️ '+esc(c.nvr_name)+' · ':''}${esc(c.brand)}${c.location?' · 📍 '+esc(c.location):''} · ${c.recording?'🔴 recording':'⚪ not recording'} · ${esc((c.quality||{}).label||'Original copy')}${c.record_health&&c.record_health.codec?' · '+esc(c.record_health.codec):''}</span>
   ${c.enabled===false?'<span class="badge off">⏸ Disabled</span>':''}
   ${c.source_type=='desktop_agent'?`<span class="badge ${c.desktop_state=='live'?'live':c.desktop_state=='paused'?'pause':'off'}">💻 Desktop Agent · ${esc(c.desktop_state||'offline')}</span>`:''}
+  ${c.source_type=='desktop_agent'&&c.stream_stats&&c.stream_stats.resolution?`<span class="badge off">📶 ${esc(c.stream_profile||'balanced')} · ${esc(c.stream_stats.resolution)} · ${c.stream_stats.fps} fps · ${c.stream_stats.kbps} kbps · ${c.stream_stats.latency_ms} ms</span>`:''}
   ${c.microphone_enabled?`<span class="badge ${c.mic_live?'live':'pause'}">${c.mic_live?'🎙 MIC LIVE':c.microphone_muted?'🔇 MIC MUTED':'🎙 Mic on (waiting)'}${c.microphone_name?' · '+esc(c.microphone_name):''}</span>`:''}</div>
   ${c.microphone_enabled?`<div class=row><span class=muted>🎙 Live listen (microphone opt-in on that desktop):</span><audio controls preload=none src="/api/cameras/${c.id}/audio.wav"></audio></div>`:''}
   <div class=muted>${identLine(c)}</div><div class=muted id=cammsg-${c.id}></div>
@@ -4776,12 +4808,19 @@ class Handler(BaseHTTPRequestHandler):
         if cam.get("source_type")=="desktop_agent" and not DEMO:
             self.send_response(200)
             self.send_header("Content-Type","multipart/x-mixed-replace; boundary=frame")
-            self.send_header("Cache-Control","no-store"); self.end_headers()
+            self.send_header("Cache-Control","no-store, no-cache, must-revalidate")
+            self.send_header("X-Accel-Buffering","no")
+            self.send_header("Connection","keep-alive"); self.end_headers()
             try:
-                for _ in range(600):   # ~2 min at 5fps; browser reopens
-                    body,ctype=snapshot(cam)
-                    self.wfile.write(b"--frame\r\nContent-Type: "+ctype.encode()+b"\r\n\r\n"+body+b"\r\n")
-                    time.sleep(0.2)
+                last_ts=0
+                for _ in range(1800):  # latest-frame only, no buffering
+                    fr=DESKTOP_FRAMES.get(cam["id"],{})
+                    if fr.get("jpeg") and fr.get("ts")!=last_ts:
+                        last_ts=fr["ts"]
+                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                            +str(len(fr["jpeg"])).encode()+b"\r\n\r\n"+fr["jpeg"]+b"\r\n")
+                        self.wfile.flush()
+                    time.sleep(0.02)
             except (BrokenPipeError,ConnectionResetError): pass
             return
         if not DEMO:
@@ -4843,7 +4882,10 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/agent/frame":
                 device_id=(self.headers.get("X-Kirra-Device-Id") or
                            parse_qs(urlparse(self.path).query).get("device_id",[""])[0])
-                result,code=agent_ingest_frame(rec,device_id,raw)
+                try: _fts=float(self.headers.get("X-Kirra-Frame-Ts") or 0)
+                except ValueError: _fts=0
+                result,code=agent_ingest_frame(rec,device_id,raw,_fts,
+                    self.headers.get("X-Kirra-Stream-Profile") or "")
                 return self.send_json(result,code)
             try: data=json.loads(raw or b"{}")
             except Exception: return self.send_json({"ok":False,"error":"JSON body required"},400)

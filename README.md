@@ -164,9 +164,9 @@ KirraNAS SSO, create your own KirraNVR admin, or use your Linux account.
 ![Desktop Agent token panel](docs/screenshots/08-desktop-agent.svg)
 
 **Download Windows agent:** Sources → 💻 Desktop Agents →
-**⬇️ Download Windows agent (BuildKit 0.3.5)** serves
-`KirraNVRAgent-BuildKit-0.3.5.zip` (60,464 bytes, SHA256
-`314cb2e2b0caca8e6b45b8a6455502139719150f8b86b1c197e034c3d3a86df5`)
+**⬇️ Download Windows agent (BuildKit 0.3.6)** serves
+`KirraNVRAgent-BuildKit-0.3.6.zip` (62,995 bytes, SHA256
+`9951fc4ce84c690a5715513bf634e22289deb107ae97c312dd010962a743d0ec`)
 bundled with KirraNVR (`downloads/` in this repo, stored
 base64 as `.zip.b64` and decoded + hash-verified by the app;
 single-file installs fetch the same file from GitHub main — no

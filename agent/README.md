@@ -55,14 +55,14 @@ real certificate or Tailscale.
 ## Windows (EXE / MSI) — BuildKit, same as KirraBackup/KirraWatch
 
 Rasel builds/uploads releases — no binaries auto-published. Unzip
-**`KirraNVRAgent-BuildKit-0.3.5.zip`** anywhere and double-click
+**`KirraNVRAgent-BuildKit-0.3.6.zip`** anywhere and double-click
 **`Build-All.cmd`**. Missing dependencies install automatically via
 **winget** (Python 3.12, Inno Setup 6, .NET SDK 8, WiX 5.0.2 pinned —
 never WiX 7 fee EULA — and FFmpeg). Outputs, verified with size +
 SHA256 printed:
 
-- `agent\windows-installer\Output\KirraNVRAgent-Setup-0.3.5.exe`
-- `agent\windows-installer\Output\KirraNVRAgent-0.3.5.msi`
+- `agent\windows-installer\Output\KirraNVRAgent-Setup-0.3.6.exe`
+- `agent\windows-installer\Output\KirraNVRAgent-0.3.6.msi`
 
 Install as admin (Program Files; config/token/logs in
 `C:\ProgramData\KirraNVRAgent`, upgrade keeps them, uninstall asks

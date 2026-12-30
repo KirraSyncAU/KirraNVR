@@ -28,7 +28,31 @@ import argparse, json, os, platform, re, shutil, socket, ssl, subprocess
 import sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
-AGENT_VERSION = "0.3.5"
+AGENT_VERSION = "0.3.6"
+# Streaming profiles (Rasel: slow streaming fix). Resize BEFORE encode,
+# latest-frame-only, keep-alive connection. Balanced is default.
+STREAM_PROFILES={
+ "low":      {"label":"Low — 640×360 · 15 fps · quality 55 (grid / slow network)",
+              "width":640,"height":360,"fps":15,"quality":55},
+ "balanced": {"label":"Balanced — 854×480 · 15 fps · quality 65 (default)",
+              "width":854,"height":480,"fps":15,"quality":65},
+ "high":     {"label":"High — 1280×720 · 15 fps · quality 75",
+              "width":1280,"height":720,"fps":15,"quality":75},
+ "original": {"label":"Original — camera size · 15 fps · quality 80",
+              "width":0,"height":0,"fps":15,"quality":80},
+}
+PROFILE_ORDER=["low","balanced","high","original"]
+def stream_profile(cfg):
+    name=str((cfg or {}).get("stream_profile") or "balanced").lower()
+    if name not in STREAM_PROFILES: name="balanced"
+    return name, STREAM_PROFILES[name]
+def degrade_profile(current, avg_send_s, interval_s):
+    """Auto-degrade one step when sends can't keep up; recover is
+    handled by caller after a sustained good period."""
+    if avg_send_s > interval_s*1.5:
+        i=PROFILE_ORDER.index(current)
+        if i>0: return PROFILE_ORDER[i-1]
+    return current
 MIC_SAMPLE_RATE=16000
 MIC_CHUNK_BYTES=3200  # 0.1s s16le mono 16kHz
 CONFIG_NAME = "kirranvr-agent.json"
@@ -387,6 +411,8 @@ def load_agent_config(path=None):
     cfg.setdefault("record_microphone", False)
     cfg.setdefault("microphone_id", ""); cfg.setdefault("microphone_name", "")
     cfg.setdefault("microphone_muted", False)
+    cfg.setdefault("stream_profile", "balanced")
+    cfg.setdefault("record_profile", "high")  # recording separate from live stream
     return cfg
 
 def save_agent_config(cfg, path=None):
@@ -446,7 +472,9 @@ class KirraClient:
                              "enabled": bool(cfg.get("record_microphone")),
                              "muted": bool(cfg.get("microphone_muted")),
                              "name": cfg.get("microphone_name",""),
-                             "device_id": cfg.get("microphone_id","")}}]})
+                             "device_id": cfg.get("microphone_id","")},
+                         "stream_profile": stream_profile(cfg)[0],
+                         "record_profile": cfg.get("record_profile","high")}]})
     def pair(self, code, label=""):
         # Collect token: no Authorization token yet; pairing code is
         # the credential (one-time, 10 min, hashed server-side).
@@ -478,18 +506,52 @@ class KirraClient:
     def set_state(self, device_id, state):
         return self._request("/api/agent/state",
                              {"device_id": device_id, "state": state})
-    def send_frame(self, device_id, jpeg):
-        return self._request("/api/agent/frame", raw=jpeg,
-                             headers={"X-Kirra-Device-Id": device_id})
+    def _keepalive(self, path, raw, headers):
+        """Persistent HTTP/1.1 connection (keep-alive) for frames/audio:
+        no TCP+TLS handshake per frame. Reconnects once on failure."""
+        import http.client, urllib.parse
+        if not hasattr(self,"_ka_lock"):
+            self._ka_lock=threading.Lock(); self._ka=None
+        with self._ka_lock:
+            for attempt in (1,2):
+                try:
+                    if self._ka is None:
+                        u=urllib.parse.urlparse(self.server)
+                        cls=(http.client.HTTPSConnection if u.scheme=="https"
+                             else http.client.HTTPConnection)
+                        kw={"timeout":15}
+                        if u.scheme=="https" and self.insecure:
+                            kw["context"]=ssl._create_unverified_context()
+                        self._ka=cls(u.hostname,u.port or (443 if u.scheme=="https" else 80),**kw)
+                        self._ka_prefix=u.path.rstrip("/")
+                    hdrs={"Authorization":"Bearer "+self.token,
+                          "Connection":"keep-alive",**headers}
+                    self._ka.request("POST",self._ka_prefix+path,body=raw,headers=hdrs)
+                    resp=self._ka.getresponse(); data=resp.read()
+                    try: return resp.status,json.loads(data or b"{}")
+                    except Exception: return resp.status,{"ok":resp.status==200}
+                except Exception:
+                    try:
+                        if self._ka: self._ka.close()
+                    except Exception: pass
+                    self._ka=None
+                    if attempt==2: raise
+    def send_frame(self, device_id, jpeg, profile="balanced"):
+        return self._keepalive("/api/agent/frame", jpeg, {
+            "X-Kirra-Device-Id": device_id, "Content-Type":"image/jpeg",
+            "X-Kirra-Frame-Ts": str(time.time()),
+            "X-Kirra-Stream-Profile": profile})
     def send_audio(self, device_id, pcm, seq=0):
-        return self._request("/api/agent/audio", raw=pcm, headers={
+        return self._keepalive("/api/agent/audio", pcm, {
             "X-Kirra-Device-Id": device_id,
             "Content-Type": "audio/L16; rate=16000; channels=1",
             "X-Kirra-Audio-Seq": str(seq),
             "X-Kirra-Audio-Ts": str(time.time())})
 
 # ------------------------------------------------------------------ capture
-def ffmpeg_capture_cmd(device, fps=5):
+def ffmpeg_capture_cmd(device, fps=15, profile=None):
+    prof=profile or STREAM_PROFILES["balanced"]
+    fps=int(prof.get("fps",fps))
     ffmpeg = find_ffmpeg() or "ffmpeg"
     kind = device.get("kind", "")
     if kind == "dshow":
@@ -502,9 +564,13 @@ def ffmpeg_capture_cmd(device, fps=5):
                "-i", device.get("path") or f"/dev/video{device.get('index', 0)}"]
     else:
         return None
+    w,h=prof.get("width",0),prof.get("height",0)
+    scale=(f",scale='min({w},iw)':'min({h},ih)':force_original_aspect_ratio=decrease"
+           if w else "")
+    q=max(2,min(31,round((100-int(prof.get("quality",65)))/3)))
     return [ffmpeg, "-hide_banner", "-loglevel", "error"] + src + [
-        "-an", "-vf", f"fps={fps},scale='min(1280,iw)':-2",
-        "-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", "6", "-f", "mjpeg", "-"]
+        "-an", "-vf", f"fps={fps}{scale}",
+        "-pix_fmt", "yuvj420p", "-c:v", "mjpeg", "-q:v", str(q), "-f", "mjpeg", "-"]
 
 def iter_jpeg_frames(stream, chunk_size=65536):
     """Yield complete JPEG frames from an MJPEG byte stream."""
@@ -539,6 +605,8 @@ class AgentRunner:
         self._mic_proc = None; self._mic_thread = None
         self._muted = threading.Event()
         if cfg.get("microphone_muted"): self._muted.set()
+        self.active_profile=stream_profile(cfg)[0]
+        self.stats={"fps":0,"kbps":0,"latency_ms":0,"profile":self.active_profile}
     @property
     def paused(self):
         return self._paused.is_set() or is_paused_file(self.config_path)
@@ -626,25 +694,33 @@ class AgentRunner:
         if self._proc and self._proc.poll() is None:
             self._proc.terminate()
     def _frames(self):
-        """Yield JPEG frames via OpenCV if available, else ffmpeg."""
+        """Yield JPEG frames via OpenCV if available, else ffmpeg.
+        Resize BEFORE JPEG encode, per active streaming profile."""
+        prof=STREAM_PROFILES[self.active_profile]
         try:
             import cv2  # optional, preferred on Windows
             cap = cv2.VideoCapture(self.device.get("index", 0))
             if cap.isOpened():
-                fps = max(1, int(self.cfg.get("fps", 5)))
+                fps = int(prof["fps"])
                 while not self._stop.is_set() and not self.paused:
                     ok, frame = cap.read()
                     if not ok:
                         break
+                    if prof["width"]:
+                        h,w=frame.shape[:2]
+                        s=min(prof["width"]/w,prof["height"]/h,1.0)
+                        if s<1.0:
+                            frame=cv2.resize(frame,(int(w*s),int(h*s)))
                     ok, buf = cv2.imencode(
-                        ".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                        ".jpg", frame,
+                        [cv2.IMWRITE_JPEG_QUALITY, int(prof["quality"])])
                     if ok:
                         yield buf.tobytes()
                     time.sleep(1.0 / fps)
                 cap.release(); return
         except ImportError:
             pass
-        cmd = ffmpeg_capture_cmd(self.device, int(self.cfg.get("fps", 5)))
+        cmd = ffmpeg_capture_cmd(self.device, int(prof["fps"]), prof)
         if not cmd:
             raise RuntimeError("No capture method: install ffmpeg or "
                                "opencv-python (pip install opencv-python).")
@@ -688,22 +764,78 @@ class AgentRunner:
                                " 🔇 Microphone off/muted."))
                 backoff = 2
                 last_hb = 0; last_status = 0
-                for jpeg in self._frames():
-                    if self._stop.is_set() or self.paused:
-                        break
+                # Latest-frame-only mailbox: capture thread overwrites
+                # one slot; sender always sends newest, stale skipped.
+                mailbox={"jpeg":None,"ts":0}; mailbox_lock=threading.Lock()
+                capture_done=threading.Event()
+                def _capture():
+                    try:
+                        for jpeg in self._frames():
+                            if self._stop.is_set() or self.paused: break
+                            with mailbox_lock:
+                                mailbox["jpeg"]=jpeg; mailbox["ts"]=time.time()
+                    except Exception:
+                        pass
+                    finally:
+                        capture_done.set()
+                threading.Thread(target=_capture,daemon=True).start()
+                prof=STREAM_PROFILES[self.active_profile]
+                interval=1.0/int(prof["fps"]); sent=0; sent_bytes=0
+                window_start=time.time(); send_times=[]; good_since=None
+                last_sent_ts=0
+                while not self._stop.is_set() and not self.paused:
+                    with mailbox_lock:
+                        jpeg,fts=mailbox["jpeg"],mailbox["ts"]
+                    if not jpeg or fts==last_sent_ts:
+                        if capture_done.is_set() and not jpeg: break
+                        time.sleep(0.005); continue
+                    if time.time()-fts>interval*2:
+                        last_sent_ts=fts; continue  # stale: skip
+                    last_sent_ts=fts
+                    t0=time.time()
                     code, r = self.client.send_frame(
-                        self.device["device_id"], jpeg)
-                    if time.time() - last_status > 5:
-                        last_status = time.time()
-                        self._status_file("live")
+                        self.device["device_id"], jpeg, self.active_profile)
+                    dt=time.time()-t0; send_times.append(dt)
+                    sent+=1; sent_bytes+=len(jpeg)
                     if code in (401, 403, 404, 409):
                         self.status(f"⚠️ {r.get('error') or code} — "
                                     "check the token / camera enabled "
                                     "in KirraNVR.")
                         break
-                    if time.time() - last_hb > 30:
-                        last_hb = time.time()
-                        self.client.heartbeat(self.cfg)
+                    now=time.time()
+                    if now-window_start>=5:
+                        avg=sum(send_times)/max(1,len(send_times))
+                        self.stats={"fps":round(sent/(now-window_start),1),
+                            "kbps":round(sent_bytes*8/(now-window_start)/1000),
+                            "latency_ms":round(avg*1000),
+                            "profile":self.active_profile}
+                        self._status_file("live",detail=(
+                            f"{self.active_profile} {self.stats['fps']}fps "
+                            f"{self.stats['kbps']}kbps {self.stats['latency_ms']}ms"))
+                        lower=degrade_profile(self.active_profile,avg,interval)
+                        if lower!=self.active_profile:
+                            self.status(f"🐢 Network slow — auto-degrading "
+                                        f"{self.active_profile} → {lower} "
+                                        f"({self.stats['kbps']} kbps).")
+                            self.active_profile=lower; self._kill_capture()
+                            break  # restart capture at lower profile
+                        if avg<interval*0.6 and self.active_profile!=stream_profile(self.cfg)[0]:
+                            if good_since and now-good_since>30:
+                                i=PROFILE_ORDER.index(self.active_profile)
+                                self.active_profile=PROFILE_ORDER[i+1]
+                                self.status(f"🚀 Network recovered — profile "
+                                            f"back up to {self.active_profile}.")
+                                self._kill_capture(); break
+                            good_since=good_since or now
+                        else:
+                            good_since=None
+                        sent=0; sent_bytes=0; send_times=[]; window_start=now
+                    if now - last_status > 5:
+                        last_status = now; self._status_file("live")
+                    if now - last_hb > 30:
+                        last_hb = now; self.client.heartbeat(self.cfg)
+                    pace=interval-(time.time()-t0)
+                    if pace>0: time.sleep(pace)
             except Exception as ex:
                 if not self._stop.is_set() and not self._paused.is_set():
                     self.status(f"⚠️ Connection problem ({ex}). "
@@ -946,6 +1078,10 @@ class AgentWebUI:
                 self.cfg[k] = form[k].strip()
         self.cfg["record"] = form.get("record") == "1"
         self.cfg["insecure"] = form.get("insecure") == "1"
+        if form.get("stream_profile") in STREAM_PROFILES:
+            self.cfg["stream_profile"]=form["stream_profile"]
+        if form.get("record_profile") in STREAM_PROFILES:
+            self.cfg["record_profile"]=form["record_profile"]
         if "record_microphone" in form or "microphone_id" in form:
             self.cfg["record_microphone"] = form.get("record_microphone") == "1"
             mid=(form.get("microphone_id") or "").strip()
@@ -1128,7 +1264,7 @@ class AgentWebUI:
 <title>KirraNVR Desktop Agent — Configure</title><style>
 body{{font-family:system-ui,sans-serif;background:#17112e;color:#f2eefc;margin:0;padding:16px}}
 main{{max-width:760px;margin:auto}} .card{{background:#241a45;border:1px solid #45357a;border-radius:14px;padding:16px;margin:12px 0}}
-h1{{font-size:24px}} label{{display:block;margin:10px 0 4px}} input[type=text],input[type=password],input[type=url]{{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #6656a3;background:#120d24;color:#fff}}
+h1{{font-size:24px}} label{{display:block;margin:10px 0 4px}} input[type=text],input[type=password],input[type=url],select{{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #6656a3;background:#120d24;color:#fff}}
 button{{background:#e8b64c;color:#241a45;border:0;border-radius:9px;padding:10px 14px;font-weight:700;cursor:pointer;margin:6px 6px 6px 0}}
 button.ghost{{background:transparent;color:#e8b64c;border:1px solid #e8b64c}}
 .muted{{color:#c9bfe8}} .msg{{padding:12px;border-radius:10px;margin:12px 0}}
@@ -1189,6 +1325,22 @@ the picture, then tick I confirm.</p>
 <input type=text name=location value="{e(cfg.get("location", ""))}">
 <label><input type=checkbox name=record value=1{checked(cfg.get("record", True))}>
  Record this camera in KirraNVR</label>
+<div class=card><b>📶 Streaming profile</b>
+<p class=muted>Smaller = faster/smoother. Resize happens before encoding,
+only the latest frame is sent (stale frames skipped), connection stays
+open (keep-alive), and the agent auto-degrades if the network is slow.
+Stats (resolution/fps/kbps/latency) show in KirraNVR Live.</p>
+<label>Live stream profile</label>
+<select name=stream_profile style="width:100%;padding:10px;border-radius:8px">
+{''.join(f'<option value="{k}"{" selected" if stream_profile(cfg)[0]==k else ""}>{e(v["label"])}</option>' for k,v in STREAM_PROFILES.items())}
+</select>
+<label>Recording profile (separate from live stream)</label>
+<select name=record_profile style="width:100%;padding:10px;border-radius:8px">
+{''.join(f'<option value="{k}"{" selected" if cfg.get("record_profile","high")==k else ""}>{e(v["label"])}</option>' for k,v in STREAM_PROFILES.items())}
+</select>
+<p class=muted>Recording uses its own profile/fps in KirraNVR; pick High
+for clearer recordings while live stays Balanced. Changes apply on
+Confirm &amp; add camera / restart.</p></div>
 <div class=card><b>🎙 Microphone (opt-in, default OFF)</b>
 <p class=muted>Privacy: the microphone is <b>never opened</b> unless you
 tick Record microphone below. When on, <b>🎙 MIC LIVE</b> shows here, in

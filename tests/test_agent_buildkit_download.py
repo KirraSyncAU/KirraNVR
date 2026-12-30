@@ -2,31 +2,31 @@ import base64, hashlib, pathlib, sys, threading, unittest, urllib.request, urlli
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import app
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SHA = "314cb2e2b0caca8e6b45b8a6455502139719150f8b86b1c197e034c3d3a86df5"
+SHA = "9951fc4ce84c690a5715513bf634e22289deb107ae97c312dd010962a743d0ec"
 
 class BuildKitBundleTests(unittest.TestCase):
     def test_bundled_zip_matches_published_hash_and_size(self):
         # Repo stores the kit base64 (GitHub push path is UTF-8 only);
         # a real .zip may also sit beside it on deployed installs.
-        f = ROOT / "downloads" / "KirraNVRAgent-BuildKit-0.3.5.zip.b64"
+        f = ROOT / "downloads" / "KirraNVRAgent-BuildKit-0.3.6.zip.b64"
         self.assertTrue(f.is_file(), "BuildKit must be bundled in downloads/")
         body = base64.b64decode(f.read_bytes())
         self.assertEqual(app.agent_buildkit_bytes(), body)
-        self.assertEqual(len(body), 60464)
+        self.assertEqual(len(body), 62995)
         self.assertEqual(hashlib.sha256(body).hexdigest(), SHA)
         self.assertEqual(app.AGENT_BUILDKIT["sha256"], SHA)
-        self.assertEqual(app.AGENT_BUILDKIT["size"], 60464)
-        self.assertEqual(app.AGENT_BUILDKIT["version"], "0.3.5")
+        self.assertEqual(app.AGENT_BUILDKIT["size"], 62995)
+        self.assertEqual(app.AGENT_BUILDKIT["version"], "0.3.6")
         self.assertIn(SHA, (ROOT / "downloads" /
-            "KirraNVRAgent-BuildKit-0.3.5.zip.sha256.txt").read_text())
+            "KirraNVRAgent-BuildKit-0.3.6.zip.sha256.txt").read_text())
         info = app.agent_buildkit_info()
         self.assertTrue(info["bundled"])
         self.assertEqual(info["download_path"], "/api/agent/buildkit/download")
 
     def test_download_card_in_desktop_agents(self):
-        for token in ("⬇️ Download Windows agent (BuildKit 0.3.5)",
+        for token in ("⬇️ Download Windows agent (BuildKit 0.3.6)",
                       "/api/agent/buildkit/download",
-                      "KirraNVRAgent-BuildKit-0.3.5.zip", SHA, "60,464",
+                      "KirraNVRAgent-BuildKit-0.3.6.zip", SHA, "62,995",
                       "BuildKit zip, not a ready-made",
                       "Build-All.cmd", "Setup EXE and MSI",
                       "Get-FileHash", "Pair new desktop",
@@ -72,9 +72,9 @@ class BuildKitEndpointTests(unittest.TestCase):
     def test_admin_downloads_exact_zip(self):
         code, headers, body = self.get("bk-admin")
         self.assertEqual(code, 200)
-        self.assertEqual(len(body), 60464)
+        self.assertEqual(len(body), 62995)
         self.assertEqual(hashlib.sha256(body).hexdigest(), SHA)
-        self.assertIn("KirraNVRAgent-BuildKit-0.3.5.zip",
+        self.assertIn("KirraNVRAgent-BuildKit-0.3.6.zip",
                       headers.get("Content-Disposition", ""))
         self.assertEqual(headers.get("X-Checksum-SHA256"), SHA)
         self.assertTrue(any(a.get("action") == "agent_buildkit_download"
