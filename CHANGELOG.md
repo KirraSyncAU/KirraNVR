@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.8 — Storage loop guard + HDD banner (30 Dec 2026)
+- ♻️ **Loop recording:** configurable minimum free GB (default 5) and maximum recordings GB (0 = no cap) in Settings → Recording. When either limit is hit the oldest finished segments are deleted first — the segment currently recording is never touched, summary exports are never deleted. Runs every minute and on settings save, with a **Clean up oldest now** button; every cleanup is logged in 🔔 Alerts + audit.
+- 🟢🟡🔴 **HDD status banner** on the dashboard: disk total/used/free, recordings size, estimated days left at the current recording rate, and keep-days retention. Yellow (below configurable warn-below GB, default 15, or est. days under retention) is dismissible for the day; red (limit reached) stays until fixed.
+- Server-only update — Desktop Agent stays 0.3.7, no agent rebuild, token/camera/config preserved.
+
 ## 0.3.7 — Silent Windows agent, no black console (30 Dec 2026)
 - 🔇 **ffmpeg black window fixed (Rasel screenshot):** every Windows subprocess the agent spawns — ffmpeg camera capture, microphone, preview, device detect and schtasks — now uses `CREATE_NO_WINDOW` + `SW_HIDE` with stdin closed, so no black console pops on the desktop. ffmpeg errors go to `C:\ProgramData\KirraNVRAgent\kirranvr-agent-ffmpeg.log` (size-capped) instead of a window. Tray Configure/Restart launch hidden, MSI stop/kill/start actions run hidden, logon task is hidden in Task Scheduler. Camera/mic/profiles unchanged; upgrade keeps token/camera/config, no re-pair. Rebuild agent with BuildKit 0.3.7.
 ## 0.3.6 — Streaming profiles, slow-streaming fix (30 Dec 2026)

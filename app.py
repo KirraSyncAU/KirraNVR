@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.7"
+VERSION = "0.3.8"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 # Windows Desktop Agent BuildKit, bundled with the app and served from
 # Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
@@ -1868,10 +1868,25 @@ def camera_action(data):
             for c in cfg["cameras"]:
                 c["retention_days"]=cfg["retention_days"]; applied+=1
         cfg["alerts"].update({k:data[k] for k in ("webhook","email") if k in data})
+        if any(k in data for k in ("storage_guard_enabled","min_free_gb","warn_free_gb","max_recordings_gb")):
+            g=storage_guard_cfg(cfg)
+            if "storage_guard_enabled" in data:
+                g["enabled"]=data["storage_guard_enabled"] not in (False,"0",0,"off")
+            for k in ("min_free_gb","warn_free_gb","max_recordings_gb"):
+                if k in data:
+                    try: g[k]=max(0.0,float(data[k]))
+                    except (TypeError,ValueError): pass
+            cfg["storage_guard"]=g
         save_config(cfg)
+        guard_result=apply_storage_guard(cfg)
         msg="Settings saved."
+        if guard_result["deleted"] or guard_result["state"]=="critical":
+            msg+=" "+guard_result["message"]
         if applied: msg+=f" Keep {cfg['retention_days']} days applied to {applied} camera(s)."
         return {"ok":True,"message":msg}
+    if act == "storage_cleanup":
+        r=apply_storage_guard(cfg)
+        return {"ok":True,"message":r["message"],"storage":storage_status(cfg)}
     return {"ok":False,"error":"Unknown action"}
 
 # ------------------------------------------------------- Desktop Agent
@@ -3121,6 +3136,172 @@ def apply_retention(cfg=None, now=None):
                 f.unlink(); removed += 1
     return removed
 
+# ------------------------------------------------- storage loop guard
+# Rasel 30 Dec 2026: recordings must loop like a real NVR — never fill
+# the disk. Configurable minimum free space + maximum recordings size;
+# oldest finished segments are deleted first, the segment currently
+# being written is NEVER touched. Every cleanup/alert is logged and
+# shown in Settings -> Recording and Alerts.
+STORAGE_GUARD_DEFAULTS = {"enabled":True, "min_free_gb":5.0,
+                          "warn_free_gb":15.0,  # yellow banner below this
+                          "max_recordings_gb":0.0}  # 0 = no size cap
+
+def storage_guard_cfg(cfg=None):
+    cfg = cfg or load_config()
+    raw = cfg.get("storage_guard") if isinstance(cfg.get("storage_guard"),dict) else {}
+    def _gb(key, hi):
+        try: return max(0.0, min(hi, float(raw.get(key, STORAGE_GUARD_DEFAULTS[key]))))
+        except (TypeError,ValueError): return STORAGE_GUARD_DEFAULTS[key]
+    return {"enabled": raw.get("enabled", True) not in (False,"0",0,"off"),
+            "min_free_gb": _gb("min_free_gb", 100000.0),
+            "warn_free_gb": _gb("warn_free_gb", 100000.0),
+            "max_recordings_gb": _gb("max_recordings_gb", 1000000.0)}
+
+def _recording_segments(cfg, now=None):
+    """All recording segments oldest-first with current ones flagged.
+    Current = newest segment of a running recorder, or anything written
+    in the last 2 minutes. Summary exports are never segments."""
+    now = now or time.time()
+    base = Path(cfg.get("storage_path","/srv/kirranvr"))
+    current = set()
+    for cam in cfg.get("cameras",[]):
+        proc = RECORDERS.get(cam.get("id"))
+        if proc is not None and proc.poll() is None:
+            folder = recording_dir(cfg,cam)
+            if folder.exists():
+                segs = sorted(folder.glob("*.mp4"),
+                              key=lambda f: f.stat().st_mtime if f.exists() else 0)
+                if segs: current.add(str(segs[-1]))
+    out = []
+    if base.exists():
+        for f in base.rglob("*.mp4"):
+            if ".summaries" in f.parts: continue
+            try: st = f.stat()
+            except OSError: continue
+            out.append({"path":f, "size":st.st_size, "mtime":st.st_mtime,
+                        "current": str(f) in current or now-st.st_mtime < 120})
+    out.sort(key=lambda s:(s["mtime"], str(s["path"])))
+    return out
+
+def storage_status(cfg=None, now=None):
+    cfg = cfg or load_config(); now = now or time.time()
+    guard = storage_guard_cfg(cfg)
+    base = Path(cfg.get("storage_path","/srv/kirranvr"))
+    probe = base
+    while not probe.exists() and probe.parent != probe: probe = probe.parent
+    try:
+        du = shutil.disk_usage(probe)
+        total, free = du.total, du.free
+    except OSError:
+        total = free = 0
+    segs = [] if DEMO else _recording_segments(cfg, now)
+    rec_bytes = sum(s["size"] for s in segs)
+    min_free = int(guard["min_free_gb"]*1024**3)
+    max_rec = int(guard["max_recordings_gb"]*1024**3)
+    over_free = bool(guard["enabled"] and min_free and free < min_free)
+    over_size = bool(guard["enabled"] and max_rec and rec_bytes > max_rec)
+    deletable = [s for s in segs if not s["current"]]
+    if not guard["enabled"]: state, msg = "off", "Storage loop guard is OFF — recordings can fill the disk."
+    elif (over_free or over_size) and not deletable:
+        state = "critical"
+        msg = "⚠️ Storage limit reached but no finished segment can be deleted yet (current recording is protected). Free space or raise the limit."
+    elif over_free or over_size:
+        state = "warning"
+        msg = "⚠️ Storage limit reached — oldest recordings will be deleted first (loop recording)."
+    elif min_free and free < min_free*2:
+        state, msg = "warning", "Storage is getting low — loop guard will delete oldest recordings before the disk fills."
+    else:
+        state, msg = "ok", "✅ Storage healthy — loop guard on, oldest recordings delete first if limits are reached."
+    # Estimated days: recordings growth rate from oldest segment span.
+    daily = 0; est_days = None
+    if segs and rec_bytes:
+        span_days = max(1.0, (now-segs[0]["mtime"])/86400)
+        daily = int(rec_bytes/span_days)
+        if daily: est_days = round(free/daily, 1)
+    retention = cfg.get("retention_days",14)
+    warn_free = int(guard["warn_free_gb"]*1024**3)
+    if state == "critical" or over_free or over_size: level = "red"
+    elif state == "warning" or (warn_free and free < warn_free) or \
+            (est_days is not None and est_days < retention): level = "yellow"
+    else: level = "green"
+    if level == "yellow" and state == "ok":
+        msg = "🟡 HDD space is getting low — loop guard will delete oldest recordings before the disk fills."
+    return {"guard":guard, "level":level, "retention_days":retention,
+            "daily_recordings_bytes":daily, "est_days_left":est_days,
+            "path":str(base), "disk_total_bytes":total,
+            "disk_free_bytes":free, "disk_used_bytes":max(0,total-free),
+            "recordings_bytes":rec_bytes, "segments":len(segs),
+            "deletable_segments":len(deletable),
+            "oldest_segment": (time.strftime("%Y-%m-%d %H:%M:%S",
+                time.localtime(segs[0]["mtime"])) if segs else ""),
+            "state":state, "message":msg,
+            "last_cleanup": cfg.get("storage_guard_last") or {}}
+
+def apply_storage_guard(cfg=None, now=None, free_bytes=None, persist=True):
+    """Loop-recording cleanup. Deletes oldest finished segments until
+    both limits are satisfied; never deletes a current segment.
+    free_bytes is injectable for tests. Returns a result dict and
+    logs an alert/audit entry when it deletes or cannot recover."""
+    cfg = cfg or load_config(); now = now or time.time()
+    guard = storage_guard_cfg(cfg)
+    result = {"ok":True, "deleted":0, "freed_bytes":0, "state":"ok",
+              "message":"Storage within limits."}
+    if DEMO or not guard["enabled"]:
+        result["state"] = "off" if not guard["enabled"] else "ok"
+        return result
+    base = Path(cfg.get("storage_path","/srv/kirranvr"))
+    if free_bytes is None:
+        probe = base
+        while not probe.exists() and probe.parent != probe: probe = probe.parent
+        try: free_bytes = shutil.disk_usage(probe).free
+        except OSError: free_bytes = 0
+    segs = _recording_segments(cfg, now)
+    rec_bytes = sum(s["size"] for s in segs)
+    min_free = int(guard["min_free_gb"]*1024**3)
+    max_rec = int(guard["max_recordings_gb"]*1024**3)
+    def _over():
+        return bool((min_free and free_bytes < min_free) or
+                    (max_rec and rec_bytes > max_rec))
+    if not _over(): return result
+    for seg in segs:  # oldest first
+        if not _over(): break
+        if seg["current"]: continue  # never the segment being written
+        try: seg["path"].unlink()
+        except OSError: continue
+        free_bytes += seg["size"]; rec_bytes -= seg["size"]
+        result["deleted"] += 1; result["freed_bytes"] += seg["size"]
+    still_over = _over()
+    result["state"] = "critical" if still_over else "warning"
+    freed_gb = result["freed_bytes"]/1024**3
+    if result["deleted"]:
+        result["message"] = (f"♻️ Storage loop guard deleted {result['deleted']} oldest "
+                             f"recording segment(s), freed {freed_gb:.2f} GB. "
+                             + ("Still over the limit — free space or raise it in Settings."
+                                if still_over else "Back within limits."))
+    else:
+        result["message"] = ("⚠️ Storage limit reached but no finished segment could be "
+                             "deleted (current recording protected). Free space or "
+                             "raise the limit in Settings → Recording.")
+    # Alert + audit, throttled for the cannot-recover case so the
+    # 60-second scheduler does not spam the Alerts list.
+    last = cfg.get("storage_guard_last") or {}
+    if result["deleted"] or now - float(last.get("alert_at",0) or 0) > 3600:
+        entry = {"time":time.strftime("%Y-%m-%d %H:%M", time.localtime(now)),
+                 "camera":"Storage", "kind":"storage",
+                 "message":result["message"]}
+        log = cfg.get("alerts_log") if isinstance(cfg.get("alerts_log"),list) else []
+        cfg["alerts_log"] = (log + [entry])[-100:]
+        audit_log(cfg, "storage_guard_cleanup",
+                  {"deleted":result["deleted"], "freed_bytes":result["freed_bytes"],
+                   "state":result["state"]})
+        cfg["storage_guard_last"] = {"at":time.strftime("%Y-%m-%d %H:%M:%S",
+                                        time.localtime(now)),
+            "deleted":result["deleted"], "freed_bytes":result["freed_bytes"],
+            "state":result["state"], "message":result["message"],
+            "alert_at":now}
+        if persist: save_config(cfg)
+    return result
+
 def list_recordings(cfg=None, camera_id="", date=""):
     cfg = cfg or load_config(); out = []
     if DEMO:
@@ -3447,9 +3628,13 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .badge{display:inline-block;background:#33265e;border:1px solid #4a3a7d;border-radius:999px;padding:1px 9px;font-size:12px}
 .badge.off{background:#5a2030}.badge.live{background:#1e4d33}.badge.pause{background:#5a4a1e}
 .badge.src-sso{background:#1e3a5f;border-color:#2f5b8f}.badge.src-app{background:#1e4d33;border-color:#2f7d52}.badge.src-pam{background:#5a4a1e;border-color:#8f752f}
+.hddBanner{border-radius:12px;padding:10px 14px;margin:10px 0;font-size:14px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.hddBanner.green{background:#173d28;border:1px solid #2e7d4f}
+.hddBanner.yellow{background:#4a3d14;border:1px solid #e8b64c}
+.hddBanner.red{background:#571f2b;border:1px solid #ff6b81;font-weight:600}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.7</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.8</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -3457,6 +3642,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 <button data-tab=settings>⚙️ Settings</button><button data-tab=help>❓ Help</button></nav>
 <span style=flex:1></span><span class=muted id=who></span><a href=/logout style=color:#e8b64c>Logout</a></header>
 <main>
+<div id=hddBanner></div>
 <section class="tabpane on" id=pane-live>
 <div class=row><h2 style=margin:6px 0>Live view</h2><span class=muted>Drag tiles to arrange your wall</span>
 <span style=flex:1></span><button class=ghost onclick=refreshAll(this)>↻ Refresh all</button><label>Layout</label>
@@ -3639,6 +3825,14 @@ compromised.</p></div>
  oninput="retVal.textContent=this.value"><b id=retVal>14</b>
 <button onclick=saveSettings()>Save</button>
 <button class=ghost onclick=saveSettings(true)>Apply keep-days to all cameras</button></div>
+<div id=storageStatus class=muted>Loading storage…</div>
+<div class=row><label><input type=checkbox id=guardEnabled checked> ♻️ Storage loop guard</label>
+<label>Keep at least free (GB, red)</label><input id=minFreeGb type=number min=0 step=0.5 value=5 style=width:80px>
+<label>Warn below free (GB, yellow)</label><input id=warnFreeGb type=number min=0 step=0.5 value=15 style=width:80px>
+<label>Max recordings (GB, 0 = no cap)</label><input id=maxRecGb type=number min=0 step=1 value=0 style=width:90px>
+<button onclick=saveSettings()>Save storage limits</button>
+<button class=ghost onclick=storageCleanupNow()>♻️ Clean up oldest now</button></div>
+<p class=muted>Loop recording: when free space falls below your minimum <b>or</b> recordings pass your maximum, the <b>oldest finished segments are deleted first</b> — the segment currently recording is never touched. Every cleanup is logged in <b>🔔 Alerts</b>. Keep-days retention below still applies as well.</p>
 <p class=muted>Each camera below has its own <b>Keep days</b>, which overrides the default above — moving the slider alone does not change existing cameras. Per-camera <b>Quality</b> (Original / H.265 / Web 720p) is on each camera card; the same settings in the KirraNAS KirraNVR module sync here automatically.</p>
 <div id=camSettings></div></div>
 <div class=card id=stab-users style=display:none><h3>👥 Users &amp; roles</h3>
@@ -3681,6 +3875,7 @@ Very weak passwords are blocked; Fair is warned but allowed.</p></div>
 <button data-htab=guide>User guide</button><button data-htab=trouble>Troubleshooting</button>
 <button data-htab=about>⭐ About</button></nav>
 <div class=card id=htab-start><h3>Getting started</h3>
+<p><b>🟢🟡🔴 HDD banner:</b> green = healthy, yellow = space getting low (Dismiss hides it for today), red = limit reached and stays until fixed. It shows total/used/free, recordings size, estimated days left and keep-days. Change thresholds in <b>⚙️ Settings → Recording</b>: minimum free GB (red, loop guard deletes oldest first), warn-below GB (yellow) and maximum recordings GB (0 = no cap). The segment currently recording is never deleted; cleanups appear in <b>🔔 Alerts</b>.</p>
 <p class=muted>1) <b>➕ Add camera → 🔍 Discover</b> finds cameras on your network (add other
 subnets like 192.168.22.0/24 if needed). 2) Pick a suggestion, enter the camera username/password
 (Tapo: create a <b>Camera Account</b> in the Tapo app first), <b>Test</b> shows the live feed, then Add.
@@ -3713,7 +3908,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.7</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.8</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3725,6 +3920,8 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
+<p><b>What's new in 0.3.8</b></p><ul>
+<li>♻️ <b>Storage loop guard + HDD banner:</b> green/yellow/red banner shows disk total/used/free, recordings size, estimated days left and keep-days retention. Yellow can be dismissed, red stays until fixed. Set minimum free GB, yellow-warning GB and maximum recordings GB in Settings → Recording — oldest finished segments delete first, the current recording is never touched, every cleanup is logged in Alerts.</li></ul>
 <p><b>What's new in 0.3.7</b></p>
 <ul class=muted>
 <li>⬇️ Download Windows agent in Sources → 💻 Desktop Agents — BuildKit 0.3.7 zip bundled in KirraNVR (version + SHA256 shown; Build-All.cmd builds the EXE/MSI)</li>
@@ -3743,7 +3940,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.7</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.8</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -3795,7 +3992,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.7',appBuild='';
+let appVersion='0.3.8',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -3989,7 +4186,7 @@ async function load(){const s=await api('/api/state');myRole=s.role||'viewer';re
  $('#verChip').textContent='KirraNVR '+appVersion;$('#footVer').textContent=appVersion;
  $('#aboutVer').textContent=appVersion;
  $('#aboutBuild').textContent=appBuild?('Build '+appBuild):'';
- $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;
+ $('#storage').value=s.storage_path;$('#retention').value=s.retention_days;$('#retVal').textContent=s.retention_days;renderStorage(s.storage_status);
  $('#webhook').value=s.alerts.webhook||'';$('#email').value=s.alerts.email||'';
  gridCols=(s.layout&&s.layout.cols)||2;gridRows=(s.layout&&s.layout.rows)||0;
  const preset=gridCols+'x'+gridRows;
@@ -4387,10 +4584,37 @@ async function saveCam(id){const hours=[...document.querySelectorAll('#hours-'+i
   retention_days:$('#ret-'+id).value,record_quality:$('#qual-'+id).value,schedule_hours:hours,
   detect_motion:$('#mot-'+id).checked,detect_person:$('#per-'+id).checked,detect_vehicle:$('#veh-'+id).checked});
  notify(r);load();}
+function fmtGb(b){return (b/1073741824).toFixed(b>=10737418240?0:1)+' GB';}
+function renderStorage(st){const el=$('#storageStatus');if(!el||!st)return;
+ $('#guardEnabled').checked=!!st.guard.enabled;$('#minFreeGb').value=st.guard.min_free_gb;
+ $('#maxRecGb').value=st.guard.max_recordings_gb;$('#warnFreeGb').value=st.guard.warn_free_gb;renderHddBanner(st);
+ const last=st.last_cleanup&&st.last_cleanup.at?(' Last cleanup '+esc(st.last_cleanup.at)+': '+esc(st.last_cleanup.message||'')):'';
+ el.innerHTML='<b>'+esc(st.message)+'</b><br>💽 Disk free <b>'+fmtGb(st.disk_free_bytes)+'</b> of '+fmtGb(st.disk_total_bytes)
+  +' · 🎞️ Recordings <b>'+fmtGb(st.recordings_bytes)+'</b> in '+st.segments+' segment(s)'
+  +(st.oldest_segment?' · oldest '+esc(st.oldest_segment):'')+esc(last);}
+function renderHddBanner(st){const el=$('#hddBanner');if(!el||!st)return;
+ const lvl=st.level||'green';
+ const key='kirranvr-hdd-dismissed-'+new Date().toISOString().slice(0,10)+'-'+lvl;
+ if(lvl==='yellow'&&localStorage.getItem(key)){el.innerHTML='';return;}
+ const est=st.est_days_left==null?'—':(st.est_days_left>=365?'365+':st.est_days_left);
+ const icon=lvl==='red'?'🔴':lvl==='yellow'?'🟡':'🟢';
+ el.innerHTML='<div class="hddBanner '+lvl+'"><span>'+icon+' <b>HDD</b> '+fmtGb(st.disk_used_bytes)+' used / '
+  +fmtGb(st.disk_total_bytes)+' total · <b>'+fmtGb(st.disk_free_bytes)+' free</b> · 🎞️ Recordings '
+  +fmtGb(st.recordings_bytes)+' · 📅 Est. <b>'+est+' days</b> left at current rate · Keep '
+  +st.retention_days+' days</span><span style=flex:1></span>'
+  +(lvl==='yellow'?'<button class=ghost onclick="dismissHddBanner()">Dismiss</button>':'')
+  +(lvl!=='green'?'<button class=ghost onclick="document.querySelector(\'[data-tab=settings]\').click()">Storage settings</button>':'')
+  +'</div>';}
+function dismissHddBanner(){const key='kirranvr-hdd-dismissed-'+new Date().toISOString().slice(0,10)+'-yellow';
+ localStorage.setItem(key,'1');$('#hddBanner').innerHTML='';}
+async function storageCleanupNow(){const r=await api('/api/cameras',{action:'storage_cleanup'});
+ notify(r);if(r.storage)renderStorage(r.storage);load();}
 async function saveSettings(applyAll){const r=await api('/api/cameras',{action:'settings',
  storage_path:$('#storage').value,retention_days:$('#retention').value,
+ storage_guard_enabled:$('#guardEnabled').checked?'1':'0',
+ min_free_gb:$('#minFreeGb').value,warn_free_gb:$('#warnFreeGb').value,max_recordings_gb:$('#maxRecGb').value,
  apply_retention_all:applyAll?'1':'0',
- webhook:$('#webhook').value,email:$('#email').value});notify(r);if(applyAll)load();}
+ webhook:$('#webhook').value,email:$('#email').value});notify(r);load();}
 async function browseStorage(path){const r=await api('/api/browse?path='+encodeURIComponent(path||''));
  const box=$('#browseBox');
  if(!r.ok){box.innerHTML='<div class=card>⚠️ '+esc(r.error)+'</div>';return;}
@@ -4646,7 +4870,7 @@ class Handler(BaseHTTPRequestHandler):
                 "source":self.session().get("source",""),
                 "users":public_users(cfg) if _admin else [],
                 "cameras":[public_camera(c) for c in cfg["cameras"]],
-                "storage_path":cfg["storage_path"],"retention_days":cfg["retention_days"],
+                "storage_path":cfg["storage_path"],"retention_days":cfg["retention_days"],"storage_status":storage_status(cfg),
                 "setup":setup_state(cfg),"alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2,"rows":0}),"brands":[p["brand"] for p in PROFILES],
                 "nvrs":[public_nvr(d,cfg) for d in cfg.get("nvrs",[])],
                 "nvr_brands":[{"id":p["id"],"brand":p["brand"],"note":p["note"]} for p in NVR_PROFILES],
@@ -5125,7 +5349,7 @@ def scheduler_loop():
                         threading.Thread(target=_auto_recover_nvr,
                                          args=(dict(device),),
                                          daemon=True).start()
-            apply_retention(cfg); cleanup_empty_recordings(cfg)
+            apply_retention(cfg); cleanup_empty_recordings(cfg); apply_storage_guard(cfg)
         except Exception:
             pass
         time.sleep(60)

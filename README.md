@@ -110,6 +110,12 @@ LAN claiming admin on an existing install.
   H.264 (~3–7 GB/day, plays in every browser) — dropdown in Settings
   explains each with a storage estimate; changing quality restarts
   that camera's recording.
+- **♻️ Storage loop guard + 🟢🟡🔴 HDD banner** — dashboard banner shows
+  disk total/used/free, recordings size, estimated days left and keep-days
+  retention (yellow dismissible for the day, red persistent). Settings →
+  Recording sets minimum free GB (default 5), warn-below GB (default 15)
+  and maximum recordings GB (0 = no cap); oldest finished segments delete
+  first, the current recording is never touched, cleanups log to Alerts.
 - **⚙️ Graphical configuration** — storage, retention slider, per-camera
   record mode and detection toggles, alerts webhook/email.
 - **🔐 KirraNAS login** — "Continue with KirraNAS" SSO / gatekeeper when
