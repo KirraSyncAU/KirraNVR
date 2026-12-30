@@ -1,5 +1,9 @@
 # Changelog
 ## Unreleased
+## 0.3.2 — Desktop Agent discovery, pending approval + preview (30 Dec 2026)
+- 🔍 **Search / scan network for agents** (Rasel): Settings → 💻 Desktop Agent lists discovered/pending/connected agents with hostname, IP, agent id (short), camera names, status unpaired/pending/paired, last seen and a plain next step. Agents advertise mDNS `_kirranvr-agent._tcp` TXT hostname/agent_id (random id, not a token)/version/OS/camera names; manual IP probe reads public identity only from `http://<ip>:8772/agent/status`. Identity never adds a camera: pairing code/token proves ownership (token hash stored per desktop), admin approves in KirraNVR, desktop user confirms there. Token/password never broadcast.
+- ⏳ Unconfirmed agent registration now records its detected camera as **pending** instead of vanishing, with **✅ Approve / Add camera** + Enable + snapshot/Test frame preview in KirraNVR. Connected-but-no-camera agents show the exact Detect → confirm steps.
+- 📷 **Live preview in the agent** (loopback Configure page): Preview selected camera shows a live picture + resolution, updates every 2s, Pause preview; local only, nothing sent to KirraNVR until Confirm. Detect also reports detected cameras as pending to KirraNVR when paired.
 - 👥 **User source labelling (Rasel, 30 Dec 2026):** Settings → 👥 Users
   now labels every row by Source with a badge — **KirraNAS SSO**
   (managed in KirraNAS; password/role/access not editable here),

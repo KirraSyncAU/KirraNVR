@@ -56,7 +56,13 @@ LAN claiming admin on an existing install.
   (token panel: Agent URL, Show existing with admin password, Copy/Hide,
   Generate NEW replaces). Run the agent on that Windows/Mac/Linux
   computer, confirm there, and it becomes a normal KirraNVR camera —
-  live, snapshot and recording to your NAS. Pause/Stop on the desktop
+  live, snapshot and recording to your NAS. **Search / scan network
+  for agents** finds desktops by mDNS `_kirranvr-agent._tcp` identity
+  (hostname/IP/agent id/camera, unpaired/pending/paired; token never
+  broadcast — pairing proves ownership, you approve in KirraNVR and
+  confirm on the desktop). The agent page has a **live preview**
+  (picture + resolution, pause) so you can check the camera works
+  before confirming. Pause/Stop on the desktop
   is instant privacy; revoke the token any time. Same PC again:
   connection lost auto-reconnects; uninstall keep-data (default)
   resumes same token/camera; delete-data/Windows reinstall uses

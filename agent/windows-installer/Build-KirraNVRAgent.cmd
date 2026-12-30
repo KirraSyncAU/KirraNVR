@@ -1,5 +1,5 @@
 @echo off
-rem KirraNVR Desktop Agent - one-command desktop build (EXE + MSI, version 0.3.0)
+rem KirraNVR Desktop Agent - one-command desktop build (EXE + MSI, version 0.3.2)
 rem Double-click this file, or run it from a normal (non-admin) window.
 rem It checks/installs dependencies via winget (Python 3.12, Inno Setup 6,
 rem .NET SDK 8, WiX 5.0.2 pinned, FFmpeg), then builds and verifies both
@@ -7,7 +7,7 @@ rem installers. No token or password is in this script - never add one.
 setlocal
 cd /d "%~dp0"
 echo ============================================================
-echo  KirraNVR Desktop Agent build - EXE + MSI (0.3.0)
+echo  KirraNVR Desktop Agent build - EXE + MSI (0.3.2)
 echo  Dependencies install automatically via winget if missing.
 echo  This can take a few minutes the first time.
 echo ============================================================
@@ -22,8 +22,8 @@ if %RC% NEQ 0 (
   echo   - WiX: must be 5.0.2 pinned ^(WiX 7 has a fee EULA^) - script handles it.
 ) else (
   echo BUILD OK. Installers are in: %~dp0Output\
-  echo   KirraNVRAgent-Setup-0.3.0.exe
-  echo   KirraNVRAgent-0.3.0.msi
+  echo   KirraNVRAgent-Setup-0.3.2.exe
+  echo   KirraNVRAgent-0.3.2.msi
   echo SmartScreen may warn because the build is unsigned:
   echo   More info -^> Run anyway ^(only for this trusted build you just made^).
 )

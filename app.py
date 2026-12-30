@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
@@ -1445,6 +1445,32 @@ def user_action(data, session=None):
         return {"ok":False,"error":"Admin only — user management needs an admin account."}
     cfg=load_config(); act=(data.get("action") or "").strip()
     actor=canonical_username((session or {}).get("username",""))
+    if act=="scan":
+        found=scan_agents(cfg,manual_ip=data.get("ip",""))
+        return {"ok":True,"agents":found,
+                "message":(f"Found {len(found)} Desktop Agent(s). "
+                           "Identity (hostname/IP/agent id) is public; "
+                           "pairing code/token proves ownership — "
+                           "nothing is added until you approve here "
+                           "and confirm on that desktop.")
+                if found else
+                "No Desktop Agents found yet. Start the agent on the desktop, check it is on this network, or enter its IP and Probe. Paired agents appear here after they check in."}
+    if act=="probe":
+        one=probe_agent_ip(data.get("ip",""))
+        if not one:
+            return {"ok":False,"error":"No KirraNVR Agent answered on that IP (identity port 8772). Check the agent is running and on this network; older agents need the updated BuildKit for scan identity."}
+        status,pub=_agent_pairing_status(cfg,one)
+        one["status"]=status
+        return {"ok":True,"agents":[one],
+                "message":f"Agent found: {one['hostname']} ({one['ip']}) — {status}."}
+    if act=="approve_camera":
+        return approve_agent_camera(cfg,data.get("id",""),
+                                    data.get("device_id",""))
+    if act=="enable_camera":
+        cam=next((c for c in cfg["cameras"] if c["id"]==data.get("camera_id")),None)
+        if not cam: return {"ok":False,"error":"Camera not found"}
+        cam["enabled"]=True; save_config(cfg)
+        return {"ok":True,"message":f"Camera '{cam['name']}' enabled."}
     if act=="list":
         src=(data.get("source") or "").strip()
         return {"ok":True,"users":public_users(cfg,src or None),
@@ -1877,20 +1903,46 @@ def create_agent_token(cfg,label=""):
     return rec,plain
 def public_agent_token(rec,cfg=None):
     live=AGENT_LIVE.get(rec["id"],{})
-    cams=[]
+    detail=[]
     if cfg:
-        cams=[c["name"] for c in cfg.get("cameras",[])
-              if c.get("source_type")=="desktop_agent"
-              and c.get("agent_token_id")==rec["id"]]
+        for c in cfg.get("cameras",[]):
+            if c.get("source_type")=="desktop_agent" and c.get("agent_token_id")==rec["id"]:
+                fr=DESKTOP_FRAMES.get(c["id"],{})
+                detail.append({"id":c["id"],"name":c["name"],
+                    "device_id":c.get("agent_device_id",""),
+                    "device_name":c.get("agent_device_name",""),
+                    "enabled":bool(c.get("enabled",True)),
+                    "state":fr.get("state") or ("live" if fr.get("ts") and time.time()-fr["ts"]<15 else "offline")})
+    cams=[c["name"] for c in detail]
+    pending=[dict(x) for x in rec.get("pending_cameras",[])
+             if x.get("device_id") not in {c["device_id"] for c in detail}]
     last=live.get("last_seen") or rec.get("last_seen","")
     status=("connected" if live.get("ts") and time.time()-live["ts"]<180
             else "seen" if last else "never connected")
+    if pending:
+        nxt="Agent found a camera waiting for approval — press Approve / Add camera below (streaming still needs Confirm on that desktop)."
+    elif detail and not any(c["enabled"] for c in detail):
+        nxt="Camera is added but disabled — press Enable camera below."
+    elif detail:
+        nxt="Camera added. If Live view is blank, open the agent on that desktop (tray → Configure), Detect cameras, tick I confirm, then Confirm & add camera."
+    elif status=="connected":
+        nxt="Agent is connected but no camera is added yet. On that desktop: tray → Configure → Detect cameras → tick I confirm → Confirm & add camera. It will then appear here and in Live view."
+    elif last:
+        nxt="Agent was seen before but is not connected now. Start the KirraNVR Agent on that desktop, then Search / scan again."
+    else:
+        nxt="Not connected yet. Pair this desktop (collect token) or paste its token in the agent, then Detect cameras and confirm on that desktop."
     return {"id":rec["id"],"label":rec.get("label",""),"created":rec.get("created",""),
             "last_seen":last,"last_used":last,"status":status,
+            "pairing_status":"pending" if pending else "paired",
+            "agent_id":live.get("agent_id") or rec.get("agent_id",""),
+            "agent_id_short":(live.get("agent_id") or rec.get("agent_id",""))[:8],
+            "ip":live.get("ip") or rec.get("ip",""),
             "hostname":live.get("hostname") or rec.get("hostname",""),
             "os":live.get("os") or rec.get("os",""),
             "agent_version":live.get("agent_version") or rec.get("agent_version",""),
             "cameras":cams or rec.get("cameras",[]),
+            "cameras_detail":detail,"pending_cameras":pending,
+            "next_step":nxt,
             "can_show":bool(rec.get("token_enc")),
             "token_masked":AGENT_TOKEN_PREFIX+"••••••••"}
 def authenticate_agent(cfg,token):
@@ -2045,6 +2097,239 @@ def agent_pair(data,client_ip="",base_url="",now=None):
             "token":plain,"label":label,
             "server":(base_url or "").rstrip("/"),
             "server_version":VERSION},200
+
+# ------------------------------------------- agent discovery / scan
+# Identity (Rasel 30 Dec): an agent advertises mDNS
+# _kirranvr-agent._tcp with TXT hostname, agent_id (random id, NOT a
+# token), version, OS, camera names/count. Scan shows hostname / IP /
+# agent_id short / camera / status unpaired|pending|paired. Ownership
+# is proven only by pairing code/token (NVR stores token HASH per
+# desktop); agent_id+hostname+IP identify reconnects. Token/password
+# are NEVER broadcast. Manual IP probe reads public identity only
+# from the agent's http://<ip>:8772/agent/status.
+AGENT_IDENTITY_PORT=8772
+def _dns_name(buf,off):
+    labels=[]; jumped=False; end=off
+    while off<len(buf):
+        ln=buf[off]
+        if ln==0:
+            if not jumped: end=off+1
+            break
+        if ln&0xC0==0xC0:
+            ptr=((ln&0x3F)<<8)|buf[off+1]
+            if not jumped: end=off+2
+            jumped=True; off=ptr; continue
+        labels.append(buf[off+1:off+1+ln].decode(errors="replace"))
+        off+=1+ln
+    return ".".join(labels),end
+def _dns_encode_name(name):
+    out=b""
+    for part in name.rstrip(".").split("."):
+        b=part.encode(); out+=bytes([len(b)])+b
+    return out+b"\x00"
+def parse_mdns_response(buf,src_ip=""):
+    """Parse PTR/SRV/TXT/A records into agent identity dicts."""
+    try:
+        qd,an,ns,ar=[int.from_bytes(buf[i:i+2],"big") for i in (4,6,8,10)]
+    except Exception:
+        return []
+    off=12
+    try:
+        for _ in range(qd):
+            _,off=_dns_name(buf,off); off+=4
+        records=[]
+        for _ in range(an+ns+ar):
+            name,off=_dns_name(buf,off)
+            if off+10>len(buf): break
+            rtype=int.from_bytes(buf[off:off+2],"big")
+            rdlen=int.from_bytes(buf[off+8:off+10],"big"); off+=10
+            rdata=buf[off:off+rdlen]
+            records.append((name,rtype,rdata,off)); off+=rdlen
+    except Exception:
+        return []
+    agents={}
+    def entry(key):
+        return agents.setdefault(key,{"hostname":"","ip":src_ip,"agent_id":"",
+            "agent_version":"","os":"","cameras":[],"source":"mdns"})
+    for name,rtype,rdata,roff in records:
+        if rtype==12:  # PTR -> instance
+            inst,_=_dns_name(buf,roff); entry(inst)
+        elif rtype==33 and len(rdata)>=6:  # SRV
+            target,_=_dns_name(buf,roff+6)
+            e=entry(name); e["hostname"]=target.replace(".local","")
+            e["port"]=int.from_bytes(rdata[4:6],"big")
+        elif rtype==16:  # TXT
+            e=entry(name); i=0
+            while i<len(rdata):
+                ln=rdata[i]; txt=rdata[i+1:i+1+ln].decode(errors="replace"); i+=1+ln
+                if "=" in txt:
+                    k,v=txt.split("=",1)
+                    if k=="agent_id": e["agent_id"]=v[:80]
+                    elif k=="hostname": e["hostname"]=v[:80]
+                    elif k=="version": e["agent_version"]=v[:30]
+                    elif k=="os": e["os"]=v[:80]
+                    elif k=="cameras": e["cameras"]=[c for c in v.split(",") if c][:16]
+        elif rtype==1 and len(rdata)==4:  # A
+            ip=".".join(str(b) for b in rdata)
+            for e in agents.values():
+                if e.get("hostname") and name.startswith(e["hostname"]):
+                    e["ip"]=ip
+            if not agents: entry(name)["ip"]=ip
+    out=[]
+    for e in agents.values():
+        if e.get("agent_id") or e.get("hostname"):
+            e["agent_id_short"]=(e.get("agent_id") or "")[:8]
+            out.append(e)
+    return out
+def mdns_scan_agents(timeout=2.5):
+    """Query _kirranvr-agent._tcp.local; [] when mDNS unavailable."""
+    found={}
+    try:
+        sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        sock.settimeout(0.4)
+        q=(b"\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+           +_dns_encode_name("_kirranvr-agent._tcp.local")
+           +b"\x00\x0c\x80\x01")
+        sock.sendto(q,("224.0.0.251",5353))
+        end=time.time()+timeout
+        while time.time()<end:
+            try:
+                buf,addr=sock.recvfrom(65535)
+            except socket.timeout:
+                continue
+            for e in parse_mdns_response(buf,addr[0]):
+                found[e.get("agent_id") or e.get("ip") or e.get("hostname")]=e
+        sock.close()
+    except Exception:
+        return []
+    return list(found.values())
+def probe_agent_ip(ip,timeout=1.2):
+    """Manual IP probe: public identity only, no token/password."""
+    ip=str(ip or "").strip()
+    try:
+        ipaddress.ip_address(ip)
+    except Exception:
+        return None
+    try:
+        with urllib.request.urlopen(
+                f"http://{ip}:{AGENT_IDENTITY_PORT}/agent/status",
+                timeout=timeout) as r:
+            data=json.loads(r.read(65536) or b"{}")
+    except Exception:
+        return None
+    if data.get("app")!="kirranvr-agent": return None
+    return {"hostname":str(data.get("hostname") or "")[:80],"ip":ip,
+            "agent_id":str(data.get("agent_id") or "")[:80],
+            "agent_id_short":str(data.get("agent_id") or "")[:8],
+            "agent_version":str(data.get("version") or "")[:30],
+            "os":str(data.get("os") or "")[:80],
+            "cameras":[str(c)[:80] for c in (data.get("cameras") or [])][:16],
+            "camera_count":int(data.get("camera_count") or len(data.get("cameras") or [])),
+            "status_hint":str(data.get("status") or "")[:30],
+            "source":"manual-probe"}
+def _agent_pairing_status(cfg,found):
+    for rec in cfg.get("agent_tokens",[]):
+        pub=public_agent_token(rec,cfg)
+        if found.get("agent_id") and pub.get("agent_id")==found["agent_id"]:
+            return "pending" if pub["pending_cameras"] else "paired",pub
+        if found.get("ip") and pub.get("ip")==found["ip"] and \
+                found.get("hostname") and pub.get("hostname")==found["hostname"]:
+            return "pending" if pub["pending_cameras"] else "paired",pub
+    return "unpaired",None
+def scan_agents(cfg,manual_ip="",probe_fn=None,mdns_fn=None):
+    """Known (paired/pending) + mDNS-discovered + LAN identity probe.
+    LAN probe only touches the agent identity port 8772 on the local
+    /24 and reads public identity — never credentials."""
+    results={}; 
+    for rec in cfg.get("agent_tokens",[]):
+        pub=public_agent_token(rec,cfg)
+        key=pub.get("agent_id") or ("token:"+rec["id"])
+        results[key]={"hostname":pub["hostname"] or pub["label"],
+            "ip":pub["ip"],"agent_id":pub["agent_id"],
+            "agent_id_short":pub["agent_id_short"],
+            "agent_version":pub["agent_version"],"os":pub["os"],
+            "cameras":pub["cameras"]+[c["name"] for c in pub["pending_cameras"]],
+            "status":pub["pairing_status"],"connection":pub["status"],
+            "last_seen":pub["last_seen"],"next_step":pub["next_step"],
+            "token_id":rec["id"],"source":"known"}
+    discovered=list((mdns_fn or mdns_scan_agents)())
+    if manual_ip:
+        one=(probe_fn or probe_agent_ip)(manual_ip)
+        if one: discovered.append(one)
+    else:
+        # LAN /24 identity-port probe (concurrent, short timeout).
+        lan=_lan_ip(); hosts=[]
+        try:
+            net=ipaddress.ip_network(lan+"/24",strict=False)
+            hosts=[str(h) for h in net.hosts() if str(h)!=lan]
+        except Exception:
+            hosts=[]
+        probe=probe_fn or probe_agent_ip
+        if hosts:
+            with ThreadPoolExecutor(max_workers=32) as ex:
+                for one in ex.map(lambda h: probe(h,0.35),hosts):
+                    if one: discovered.append(one)
+    for found in discovered:
+        status,pub=_agent_pairing_status(cfg,found)
+        found=dict(found); found["status"]=status
+        found.setdefault("connection","discovered")
+        found["next_step"]=(
+            "Unpaired agent found. Pair it: Pair new desktop above, then enter the code in that agent (tray → Configure). Identity alone never adds a camera."
+            if status=="unpaired" else
+            (pub or {}).get("next_step",""))
+        if pub: found["token_id"]=pub["id"]
+        key=found.get("agent_id") or found.get("ip") or found.get("hostname")
+        if key in results:
+            results[key].update({k:v for k,v in found.items() if v})
+            results[key]["source"]="known+discovered"
+        else:
+            results[key]=found
+    return sorted(results.values(),
+                  key=lambda x:(x.get("status")!="pending",
+                                x.get("hostname") or x.get("ip") or ""))
+def approve_agent_camera(cfg,token_id,device_id):
+    """Admin approves a pending desktop camera in KirraNVR. Creates /
+    enables the camera listing; frames still need desktop confirmation."""
+    rec=next((r for r in cfg.get("agent_tokens",[]) if r["id"]==token_id),None)
+    if not rec: return {"ok":False,"error":"Desktop not found"}
+    pend=next((c for c in rec.get("pending_cameras",[])
+               if c.get("device_id")==device_id),None)
+    existing=_agent_camera(cfg,rec,device_id)
+    if existing:
+        existing["enabled"]=True; existing["approved_in_nvr"]=True
+        rec["pending_cameras"]=[c for c in rec.get("pending_cameras",[])
+                                if c.get("device_id")!=device_id]
+        audit_log(cfg,"agent_camera_approve",{"camera_id":existing["id"],
+            "camera_name":existing["name"],"token_id":rec["id"]})
+        save_config(cfg)
+        return {"ok":True,"camera":public_camera(existing),
+                "message":f"Camera '{existing['name']}' approved and enabled. On that desktop press Confirm & add camera to start streaming."}
+    if not pend:
+        return {"ok":False,"error":"No pending camera with that device — ask the agent to Detect cameras, then scan again."}
+    hostname=rec.get("hostname") or rec.get("label") or "Desktop"
+    cam,err=validate_camera({
+        "name":pend.get("name") or f"{hostname} webcam",
+        "brand":"Desktop webcam","host":hostname,
+        "location":pend.get("location",""),
+        "source_type":"desktop_agent","agent_id":rec.get("agent_id") or rec["id"],
+        "agent_device_id":device_id,
+        "agent_device_name":pend.get("name",""),
+        "agent_confirmed":False,"approved_in_nvr":True,
+        "record_mode":"off","retention_days":cfg.get("retention_days",14),
+        "enabled":True})
+    if err: return {"ok":False,"error":err}
+    cam["agent_token_id"]=rec["id"]; cam["approved_in_nvr"]=True
+    cfg["cameras"].append(cam)
+    rec["pending_cameras"]=[c for c in rec.get("pending_cameras",[])
+                            if c.get("device_id")!=device_id]
+    rec["cameras"]=[c["name"] for c in cfg["cameras"]
+                    if c.get("agent_token_id")==rec["id"]]
+    audit_log(cfg,"agent_camera_approve",{"camera_id":cam["id"],
+        "camera_name":cam["name"],"token_id":rec["id"]})
+    save_config(cfg)
+    return {"ok":True,"camera":public_camera(cam),
+            "message":f"Camera '{cam['name']}' added to KirraNVR. On that desktop: tray → Configure → Detect cameras → tick I confirm → Confirm & add camera, then it streams to Live view."}
 def agent_token_action(data,session=None,client_ip="",base_url=""):
     cfg=load_config(); act=data.get("action","")
     if act=="create":
@@ -2132,14 +2417,26 @@ def agent_token_action(data,session=None,client_ip="",base_url=""):
                                           for r in cfg.get("agent_tokens",[])],
                 "agent_panel":agent_panel_info(cfg,base_url,session)}
     return {"ok":False,"error":"Unknown action"}
-def _agent_touch(cfg,rec,data,save=False):
+def _pending_from_devices(devices):
+    out=[]
+    for dev in (devices or [])[:16]:
+        if not isinstance(dev,dict): continue
+        did=str(dev.get("device_id") or dev.get("name") or "")[:120]
+        if did: out.append({"device_id":did,
+            "name":str(dev.get("name") or "Desktop webcam")[:80],
+            "location":str(dev.get("location") or "")[:80]})
+    return out
+def _agent_touch(cfg,rec,data,save=False,client_ip=""):
     now=time.strftime("%Y-%m-%d %H:%M:%S")
     live=AGENT_LIVE.setdefault(rec["id"],{})
     live.update(ts=time.time(),last_seen=now,hostname=(data.get("hostname") or live.get("hostname",""))[:80],
                 os=(data.get("os") or live.get("os",""))[:80],
+                agent_id=str(data.get("agent_id") or live.get("agent_id",""))[:80],
+                ip=str(client_ip or data.get("ip") or live.get("ip",""))[:45],
                 agent_version=(data.get("agent_version") or live.get("agent_version",""))[:30])
     if save or rec.get("last_seen","")[:13]!=now[:13]:
         rec.update(last_seen=now,hostname=live["hostname"],os=live["os"],
+                   agent_id=live["agent_id"],ip=live["ip"],
                    agent_version=live["agent_version"])
         save_config(cfg)
 def _find_desktop_camera(cfg,rec,agent_id,device_id,dev,hostname):
@@ -2189,7 +2486,7 @@ def _find_desktop_camera(cfg,rec,agent_id,device_id,dev,hostname):
             if old["id"]!=rec["id"]:
                 return None,"conflict",c
     return None,"",None
-def agent_register(rec,data):
+def agent_register(rec,data,client_ip=""):
     """Register/heartbeat from a Desktop Agent. Cameras are only created
     when the desktop user confirmed (confirmed=true from the agent GUI /
     explicit CLI flag). Idempotent by token/agent/bound-reconnect
@@ -2198,13 +2495,23 @@ def agent_register(rec,data):
     cfg=load_config()
     rec=next((r for r in cfg.get("agent_tokens",[]) if r["id"]==rec["id"]),None)
     if not rec: return {"ok":False,"error":"Token revoked"},401
-    _agent_touch(cfg,rec,data,save=True)
+    _agent_touch(cfg,rec,data,save=True,client_ip=client_ip)
     agent_id=(data.get("agent_id") or rec["id"])[:80]
     hostname=str(data.get("hostname") or "")[:80]
     devices=data.get("cameras") or []
     if devices and not data.get("confirmed"):
+        # Identity is proven by the token; remember the detected camera
+        # as PENDING so the admin can see/approve it in KirraNVR instead
+        # of it silently vanishing. No frames stream until the desktop
+        # user also confirms there.
+        rec["pending_cameras"]=_pending_from_devices(devices)
+        rec["agent_id"]=agent_id
+        audit_log(cfg,"agent_camera_pending",{"token_id":rec["id"],
+            "cameras":[c["name"] for c in rec["pending_cameras"]]})
+        save_config(cfg)
         return {"ok":False,"error":"confirmation_required",
-                "message":"Confirm on the desktop before KirraNVR adds its camera."},403
+                "message":"Camera is pending in KirraNVR Settings → Desktop Agent. Approve it there, and Confirm on this desktop before streaming.",
+                "pending_cameras":rec["pending_cameras"]},403
     # Pre-check every device first: a conflict creates/updates nothing.
     plan=[]
     for dev in devices[:16]:
@@ -2276,17 +2583,27 @@ def agent_register(rec,data):
         audit_log(cfg,"agent_camera_register",{"camera_id":cam["id"],
             "camera_name":cam["name"],"token_id":rec["id"]})
         out.append(public_camera(cam))
+    done={c.get("device_id") for c in out}
+    rec["pending_cameras"]=[c for c in rec.get("pending_cameras",[])
+                            if c.get("device_id") not in done]
     for r in cfg.get("agent_tokens",[]):
         r["cameras"]=[c["name"] for c in cfg["cameras"]
                       if c.get("agent_token_id")==r["id"]]
     save_config(cfg)
     return {"ok":True,"message":"Desktop Agent connected.","cameras":out,
             "server_version":VERSION},200
-def agent_heartbeat(rec,data):
+def agent_heartbeat(rec,data,client_ip=""):
     cfg=load_config()
     rec=next((r for r in cfg.get("agent_tokens",[]) if r["id"]==rec["id"]),None)
     if not rec: return {"ok":False,"error":"Token revoked"},401
-    _agent_touch(cfg,rec,data)
+    _agent_touch(cfg,rec,data,client_ip=client_ip)
+    if data.get("cameras") and not data.get("confirmed"):
+        pend=_pending_from_devices(data.get("cameras"))
+        known={c.get("agent_device_id") for c in cfg["cameras"]
+               if c.get("agent_token_id")==rec["id"]}
+        rec["pending_cameras"]=[c for c in pend if c["device_id"] not in known]
+        if data.get("agent_id"): rec["agent_id"]=str(data["agent_id"])[:80]
+        save_config(cfg)
     cams=[{"id":c["id"],"name":c["name"],"device_id":c.get("agent_device_id",""),
            "enabled":c.get("enabled",True),"record_mode":c.get("record_mode","off")}
           for c in cfg["cameras"] if c.get("agent_token_id")==rec["id"]]
@@ -2956,7 +3273,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .badge.src-sso{background:#1e3a5f;border-color:#2f5b8f}.badge.src-app{background:#1e4d33;border-color:#2f7d52}.badge.src-pam{background:#5a4a1e;border-color:#8f752f}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.1</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.2</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=nvrs>🗄️ Other NVRs</button>
@@ -3123,6 +3440,20 @@ Agent download/build instructions: <b>agent/README.md</b> in the KirraNVR repo
 browser page — it collects and saves its token automatically (code expires in 10 minutes,
 single use). Or create a token and paste it into the agent.</p>
 <div id=agentPairOnce></div><div id=agentTokenOnce></div></div>
+<div class=card style="margin:8px 0"><b>🔍 Desktop Agents on this network</b>
+<p class=muted>How an agent is identified: it advertises <b>mDNS
+_kirranvr-agent._tcp</b> with hostname, agent id (random id, <b>not</b> a
+token), version, OS and camera names. Scan shows hostname / IP / agent id /
+camera / status (<b>unpaired · pending · paired</b>). Identity alone never
+adds a camera — the <b>pairing code/token proves ownership</b> (KirraNVR
+stores only the token hash per desktop), you <b>approve here</b>, and the
+desktop user <b>confirms there</b> before anything streams. Token/password
+are never broadcast.</p>
+<div class=row><button onclick=scanAgents()>🔍 Search / scan network for agents</button>
+<input id=agentProbeIp placeholder="Desktop IP e.g. 192.168.11.50" size=24>
+<button class=ghost onclick=probeAgent()>Probe IP</button>
+<span class=muted id=agentScanMsg></span></div>
+<div id=agentScanResults class=muted>Paired/pending agents are listed below. Press Search / scan to also find unpaired agents on this network.</div></div>
 <div id=agentTokenList class=muted>Loading…</div>
 <p class=muted>Steps: 1) Pair (collect token) or create + paste a token. 2) On that computer
 open the agent page <b>http://127.0.0.1:8771/</b> (tray → Configure), enter the KirraNVR
@@ -3179,7 +3510,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.1</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.2</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -3191,7 +3522,7 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.1</b></p>
+<p><b>What's new in 0.3.2</b></p>
 <ul class=muted>
 <li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
 <li>💻 Desktop Agent — your webcam in KirraNVR (pair/collect token, loopback browser config, tray, pause privacy; Windows BuildKit EXE+MSI)</li>
@@ -3205,7 +3536,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.1</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.2</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -3257,7 +3588,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','agent','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.1',appBuild='';
+let appVersion='0.3.2',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -3747,6 +4078,14 @@ function renderAgentTokens(){const el=document.getElementById('agentTokenList');
   ${t.agent_version?' · agent '+esc(t.agent_version):''}
   · ${esc(t.status||'')} · last used ${esc(t.last_used||'never')}
   ${t.cameras&&t.cameras.length?' · cameras: '+esc(t.cameras.join(', ')):''}</span></div>
+  <p class=muted>🪪 ${esc(t.hostname||t.label)}${t.ip?' · '+esc(t.ip):''}${t.agent_id_short?' · agent '+esc(t.agent_id_short):''} · <b>${esc(t.pairing_status||'paired')}</b> · ${esc(t.status||'')} · last seen ${esc(t.last_seen||'never')}<br>➡️ ${esc(t.next_step||'')}</p>
+  ${(t.pending_cameras||[]).map(pc=>`<div class=card style="margin:6px 0"><b>⏳ Pending camera: ${esc(pc.name)}</b>
+   <span class=muted>device ${esc(pc.device_id)} — approve here, then Confirm on that desktop to stream. Preview appears once the agent sends a test/live frame; check the live preview on the desktop (tray → Configure) before confirming.</span>
+   <div class=row><button onclick="approveAgentCamera('${t.id}','${esc(pc.device_id)}')">✅ Approve / Add camera</button></div></div>`).join('')}
+  ${(t.cameras_detail||[]).map(c=>`<div class=row><span>📷 <b>${esc(c.name)}</b> <span class=muted>${esc(c.device_name||c.device_id)} · ${c.enabled?'enabled':'disabled'} · ${esc(c.state)}</span></span>
+   <img src="/api/cameras/${c.id}/snapshot?t=${Date.now()}" alt="camera preview" style="width:160px;border-radius:8px;background:#000" onerror="this.style.display='none'">
+   ${c.enabled?'':`<button onclick="enableAgentCamera('${c.id}')">Enable camera</button>`}
+   <button class=ghost onclick="this.previousElementSibling.src='/api/cameras/${c.id}/snapshot?t='+Date.now()">↻ Test frame</button></div>`).join('')}
   <div class=row><input id=tok-${t.id} readonly size=42 value="••••••••••••••••" aria-label="Agent token hidden">
   <input id=tokpw-${t.id} type=password size=24 placeholder="${sso?'Type SHOW TOKEN':'Admin password'}">
   <button class=ghost onclick="togglePw('tokpw-${t.id}')">👁</button>
@@ -3761,6 +4100,26 @@ function renderAgentTokens(){const el=document.getElementById('agentTokenList');
   <span class=muted>Warning: agents using the old token stop until updated.</span>
   <span style=flex:1></span><button class=danger onclick="revokeAgentToken('${t.id}')">Revoke</button></div></div>`).join('')
  :'<p>No Desktop Agent tokens yet — Pair new desktop above (easiest), or Create token for each computer.</p>';}
+async function scanAgents(){const m=document.getElementById('agentScanMsg');
+ m.textContent='Scanning network (mDNS + agent identity port)…';
+ const r=await api('/api/agent-tokens',{action:'scan'});
+ m.textContent='';notify(r);renderScanAgents(r.agents||[]);load();}
+async function probeAgent(){const ip=document.getElementById('agentProbeIp').value.trim();
+ if(!ip){toast('Enter the desktop IP first','info');return;}
+ const r=await api('/api/agent-tokens',{action:'probe',ip});
+ notify(r);if(r.ok)renderScanAgents(r.agents||[]);}
+function renderScanAgents(list){const el=document.getElementById('agentScanResults');
+ if(!list.length){el.innerHTML='<p>No Desktop Agents found yet. Start the agent on the desktop, check same network, or Probe its IP. Older agents: update from the latest BuildKit, then Detect + Confirm there.</p>';return;}
+ el.innerHTML='<table><tr><th>Hostname</th><th>IP</th><th>Agent id</th><th>Camera</th><th>Status</th><th>Next step</th></tr>'+
+  list.map(a=>`<tr><td><b>${esc(a.hostname||'—')}</b>${a.os?'<br><span class=muted>'+esc(a.os)+' · agent '+esc(a.agent_version||'')+'</span>':''}</td>
+  <td>${esc(a.ip||'—')}</td><td>${esc(a.agent_id_short||(a.agent_id||'').slice(0,8)||'—')}</td>
+  <td>${esc((a.cameras||[]).join(', ')||'—')}</td>
+  <td><b>${esc(a.status||'unpaired')}</b>${a.connection?'<br><span class=muted>'+esc(a.connection)+(a.last_seen?' · '+esc(a.last_seen):'')+'</span>':''}</td>
+  <td>${esc(a.next_step||'')}</td></tr>`).join('')+'</table>';}
+async function approveAgentCamera(id,deviceId){const r=await api('/api/agent-tokens',
+ {action:'approve_camera',id,device_id:deviceId});notify(r);load();}
+async function enableAgentCamera(cameraId){const r=await api('/api/agent-tokens',
+ {action:'enable_camera',camera_id:cameraId});notify(r);load();}
 function togglePw(id){const e=document.getElementById(id);e.type=e.type=='password'?'text':'password';}
 function hideAgentToken(id){const e=document.getElementById('tok-'+id);
  if(e)e.value='••••••••••••••••';clearTimeout(revealTimers[id]);}
@@ -4243,7 +4602,7 @@ class Handler(BaseHTTPRequestHandler):
                  "/api/agent/heartbeat":agent_heartbeat,
                  "/api/agent/state":agent_set_state}.get(path)
             if not fn: return self.send_json({"ok":False,"error":"not found"},404)
-            result,code=fn(rec,data)
+            result,code=fn(rec,data,self.client_address[0]) if fn in (agent_register,agent_heartbeat) else fn(rec,data)
             return self.send_json(result,code)
         if path == "/setup":
             cfg=load_config(); st=setup_state(cfg)

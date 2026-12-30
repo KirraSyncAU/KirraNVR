@@ -28,7 +28,7 @@ import argparse, json, os, platform, re, shutil, socket, ssl, subprocess
 import sys, threading, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 
-AGENT_VERSION = "0.3.0"
+AGENT_VERSION = "0.3.2"
 CONFIG_NAME = "kirranvr-agent.json"
 PAUSE_NAME = "kirranvr-agent-paused.json"
 STATUS_NAME = "kirranvr-agent-status.json"
@@ -365,11 +365,15 @@ class KirraClient:
                 return e.code, json.loads(e.read() or b"{}")
             except Exception:
                 return e.code, {"ok": False, "error": f"HTTP {e.code}"}
-    def heartbeat(self, cfg):
+    def heartbeat(self, cfg, devices=None):
+        cams=[{"device_id": d["device_id"], "name": d.get("name","")}
+              for d in (devices or [])]
         return self._request("/api/agent/heartbeat", {
             "agent_id": cfg["agent_id"], "hostname": socket.gethostname(),
             "os": f"{platform.system()} {platform.release()}",
-            "agent_version": AGENT_VERSION})
+            "agent_version": AGENT_VERSION,
+            "confirmed": bool(cfg.get("confirmed")),
+            "cameras": cams})
     def set_state(self, device_id, state):
         return self._request("/api/agent/state",
                              {"device_id": device_id, "state": state})
@@ -546,6 +550,144 @@ class AgentRunner:
             self._stop.wait(backoff)
             backoff = min(60, backoff * 2)
 
+
+# -------------------------------------- discovery identity / preview
+# Identity is PUBLIC (hostname, random agent_id, version, OS, camera
+# names/count) so KirraNVR scan can identify this desktop. It never
+# contains the token/password, and identity alone never adds a camera:
+# pairing code/token proves ownership, admin approves in KirraNVR,
+# and the desktop user confirms here before streaming.
+IDENTITY_PORT = 8772
+def agent_identity(cfg, devices=None, status=""):
+    cams=[str(d.get("name") or "")[:80] for d in (devices or [])]
+    if not cams and cfg.get("name"):
+        cams=[str(cfg["name"])[:80]]
+    return {"app": "kirranvr-agent", "hostname": socket.gethostname(),
+            "agent_id": cfg.get("agent_id",""), "version": AGENT_VERSION,
+            "os": f"{platform.system()} {platform.release()}",
+            "cameras": cams, "camera_count": len(cams),
+            "status": status or ("paired" if cfg.get("token") else "unpaired"),
+            "identity_port": IDENTITY_PORT}
+def _dns_encode(name):
+    out=b""
+    for part in name.rstrip(".").split("."):
+        b=part.encode(); out+=bytes([len(b)])+b
+    return out+b"\x00"
+def mdns_response_packet(cfg, devices=None, status=""):
+    """PTR/SRV/TXT/A answer for _kirranvr-agent._tcp.local."""
+    ident=agent_identity(cfg,devices,status)
+    host=re.sub(r"[^A-Za-z0-9-]","-",ident["hostname"]) or "desktop"
+    instance=f"{host}._kirranvr-agent._tcp.local"
+    target=f"{host}.local"
+    txt=b"".join(bytes([len(x)])+x.encode() for x in [
+        f"agent_id={ident['agent_id']}", f"hostname={ident['hostname']}",
+        f"version={ident['version']}", f"os={ident['os']}",
+        "cameras="+",".join(ident["cameras"])])
+    def rr(name,rtype,rdata):
+        return (_dns_encode(name)+rtype.to_bytes(2,"big")
+                +b"\x80\x01"+(120).to_bytes(4,"big")
+                +len(rdata).to_bytes(2,"big")+rdata)
+    answers=[rr("_kirranvr-agent._tcp.local",12,_dns_encode(instance)),
+             rr(instance,33,(0).to_bytes(2,"big")+(0).to_bytes(2,"big")
+                +IDENTITY_PORT.to_bytes(2,"big")+_dns_encode(target)),
+             rr(instance,16,txt)]
+    try:
+        ip=socket.gethostbyname(socket.gethostname())
+        answers.append(rr(target,1,socket.inet_aton(ip)))
+    except Exception:
+        pass
+    return (b"\x00\x00\x84\x00\x00\x00"
+            +len(answers).to_bytes(2,"big")+b"\x00\x00\x00\x00"
+            +b"".join(answers))
+def start_discovery(cfg, devices_fn=None, status_fn=None):
+    """mDNS advertiser + public identity HTTP on 8772 (daemon threads).
+    Best-effort: failure never blocks streaming/configure."""
+    def identity():
+        devs=[]
+        try: devs=devices_fn() if devices_fn else []
+        except Exception: devs=[]
+        return agent_identity(cfg,devs,status_fn() if status_fn else "")
+    def mdns_loop():
+        try:
+            sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+            sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            sock.bind(("",5353))
+            sock.setsockopt(socket.IPPROTO_IP,socket.IP_ADD_MEMBERSHIP,
+                socket.inet_aton("224.0.0.251")+socket.inet_aton("0.0.0.0"))
+        except Exception:
+            return
+        while True:
+            try:
+                buf,addr=sock.recvfrom(65535)
+                if b"_kirranvr-agent" in buf:
+                    devs=[]
+                    try: devs=devices_fn() if devices_fn else []
+                    except Exception: pass
+                    sock.sendto(mdns_response_packet(
+                        cfg,devs,status_fn() if status_fn else ""),
+                        ("224.0.0.251",5353))
+            except Exception:
+                time.sleep(1)
+    threading.Thread(target=mdns_loop,daemon=True).start()
+    try:
+        from http.server import BaseHTTPRequestHandler as _H
+        from http.server import ThreadingHTTPServer as _S
+        class IdentityHandler(_H):
+            def log_message(self,*a): pass
+            def do_GET(self):
+                if self.path.split("?")[0] not in ("/agent/status","/healthz"):
+                    self.send_response(404); self.end_headers(); return
+                body=json.dumps(identity()).encode()
+                self.send_response(200)
+                self.send_header("Content-Type","application/json")
+                self.send_header("Content-Length",str(len(body)))
+                self.end_headers(); self.wfile.write(body)
+        server=_S(("0.0.0.0",IDENTITY_PORT),IdentityHandler)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+    except Exception:
+        pass
+    return True
+def jpeg_dimensions(jpeg):
+    i=2
+    while i+9<len(jpeg):
+        if jpeg[i]!=0xFF: i+=1; continue
+        marker=jpeg[i+1]
+        if marker in (0xC0,0xC1,0xC2):
+            h=int.from_bytes(jpeg[i+5:i+7],"big")
+            w=int.from_bytes(jpeg[i+7:i+9],"big")
+            return w,h
+        if marker in (0xD8,0xD9) or 0xD0<=marker<=0xD7:
+            i+=2; continue
+        ln=int.from_bytes(jpeg[i+2:i+4],"big"); i+=2+ln
+    return 0,0
+def capture_preview(device, fps=5):
+    """One test frame (JPEG bytes) so the user can SEE the camera
+    works before confirming/adding it. Local preview only."""
+    try:
+        import cv2
+        cap=cv2.VideoCapture(device.get("index",0))
+        try:
+            for _ in range(10):
+                ok,frame=cap.read()
+                if ok:
+                    ok,buf=cv2.imencode(".jpg",frame,
+                        [cv2.IMWRITE_JPEG_QUALITY,80])
+                    if ok: return buf.tobytes()
+        finally:
+            cap.release()
+    except ImportError:
+        pass
+    cmd=ffmpeg_capture_cmd(device,fps)
+    if not cmd:
+        raise RuntimeError("No capture method: install ffmpeg or opencv-python.")
+    cmd=cmd[:-1]+["-frames:v","1","-f","mjpeg","-"]
+    proc=subprocess.run(cmd,capture_output=True,timeout=15)
+    for jpeg in iter_jpeg_frames(__import__("io").BytesIO(proc.stdout)):
+        return jpeg
+    raise RuntimeError("Camera gave no frame — in use by another app, "
+                       "or permission denied. Close other camera apps "
+                       "and try Preview again.")
+
 # ------------------------------------------------- loopback web config UI
 # Like the KirraBackup app (Rasel 30 Dec): Configure opens a local web
 # page in the browser for easy setup. Loopback ONLY (127.0.0.1:8771,
@@ -695,6 +837,13 @@ class AgentWebUI:
         self._save_common(form)
         save_agent_config(self.cfg, self.config_path)
         self.devices = detect_cameras()
+        if self.devices and self.cfg.get("server") and self.cfg.get("token"):
+            try:
+                KirraClient(self.cfg["server"],self.cfg["token"],
+                    self.cfg.get("insecure",False)).heartbeat(
+                        self.cfg,self.devices)
+            except Exception:
+                pass  # pending list is best-effort; preview still works
         if self.devices:
             return True, f"Found {len(self.devices)} camera(s) — pick one and confirm."
         return False, ("No camera found. Check it is plugged in / not "
@@ -822,6 +971,14 @@ Uninstalled with data kept (default)? Reinstall and it resumes by itself.</p>
 <div class=card><h2>3 · Camera</h2>
 <button name=action value=detect>🔍 Detect cameras</button>
 {devices}
+<div><b>📷 Live preview — check the camera works before adding</b>
+<p class=muted>Preview is local to this page only; nothing is sent to
+KirraNVR until you confirm below. Pick a camera, press Preview, check
+the picture, then tick I confirm.</p>
+<img id=previewImg alt="camera preview" style="max-width:100%;border-radius:10px;background:#000;display:none">
+<p class=muted id=previewMsg></p>
+<button type=button onclick=previewCam()>👁 Preview selected camera</button>
+<button type=button class=ghost onclick=stopPreview()>⏸ Pause preview</button></div>
 <label>Camera name in KirraNVR</label>
 <input type=text name=name value="{e(cfg.get("name", ""))}">
 <label>Location / room</label>
@@ -853,6 +1010,17 @@ Pairing/reconnect code expired? Create a new one in KirraNVR (10 min, single use
 function upd(){{var s=document.getElementById('server').value.replace(/\\/+$/,'');
  document.getElementById('tokenPageLink').href=(s?s+'/#desktop-agent':'#');}}
 document.getElementById('server').addEventListener('input',upd);upd();
+var previewTimer=null;
+function previewCam(){{var sel=document.querySelector('input[name=device_id]:checked');
+ var img=document.getElementById('previewImg'),msg=document.getElementById('previewMsg');
+ if(!sel){{msg.textContent='Detect cameras and pick one first.';return;}}
+ img.style.display='block';msg.textContent='Loading preview…';
+ function tick(){{img.src='/preview.jpg?device_id='+encodeURIComponent(sel.value)+'&t='+Date.now();
+  img.onload=function(){{msg.textContent='✅ Preview live · '+img.naturalWidth+'×'+img.naturalHeight+' · updates every 2s. Looks right? Tick I confirm below.';}};
+  img.onerror=function(){{msg.textContent='⚠️ No frame — camera in use by another app or permission denied. Close other camera apps, Detect again, Preview again.';}};}}
+ tick();clearInterval(previewTimer);previewTimer=setInterval(tick,2000);}}
+function stopPreview(){{clearInterval(previewTimer);
+ document.getElementById('previewMsg').textContent='⏸ Preview paused.';}}
 </script></main></body></html>"""
 
 def _host_is_loopback(host):
@@ -887,6 +1055,23 @@ def make_web_server(ui, port=LOOPBACK_PORT):
                     {"ok": True, "app": "kirranvr-agent",
                      "version": AGENT_VERSION, "status": ui.status()}),
                     ctype="application/json")
+            if parsed.path == "/preview.jpg":
+                sid = self._sid()
+                if not sid:
+                    return self._send("Local session required.",403,"text/plain")
+                did=_parse_qs(parsed.query).get("device_id",[""])[0]
+                device=next((d for d in ui.devices
+                             if d["device_id"]==did),None) or \
+                    device_from_id(did,ui.cfg.get("name",""))
+                if not device:
+                    return self._send("Detect and pick a camera first.",404,"text/plain")
+                try:
+                    jpeg=capture_preview(device,int(ui.cfg.get("fps",5)))
+                except Exception as ex:
+                    return self._send(str(ex),502,"text/plain")
+                w,h=jpeg_dimensions(jpeg)
+                return self._send(jpeg,ctype="image/jpeg",headers={
+                    "X-Resolution":f"{w}x{h}"})
             if parsed.path != "/":
                 return self._send("Not found.", 404, "text/plain")
             code = _parse_qs(parsed.query).get("code", [""])[0]
@@ -954,6 +1139,7 @@ def open_configure_web(config_path=None, port=LOOPBACK_PORT):
         _webbrowser.open(url)
         return 0
     ui = AgentWebUI(config_path)
+    start_discovery(ui.cfg,lambda: ui.devices,ui.status)
     try:
         server = make_web_server(ui, port)
     except OSError as ex:
@@ -993,6 +1179,7 @@ def serve_headless_with_web(config_path=None, port=LOOPBACK_PORT):
     """Scheduled-task / --run mode: loopback config UI always
     available; streaming only if configured + confirmed."""
     ui = AgentWebUI(config_path)
+    start_discovery(ui.cfg,lambda: ui.devices,ui.status)
     try:
         server = make_web_server(ui, port)
     except OSError:
