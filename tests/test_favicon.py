@@ -25,7 +25,7 @@ class FaviconTests(unittest.TestCase):
         agent = (ROOT / "agent/kirranvr_agent.py").read_text()
         self.assertIn('rel="icon"', agent)
         docs = (ROOT / "docs/index.html").read_text()
-        self.assertIn("favicon.ico", docs)
+        self.assertIn("data:image/svg+xml", docs)
         self.assertIn("apple-touch-icon", docs)
     def test_assets_present(self):
         for name in ("favicon.ico", "favicon-32.png", "apple-touch-icon.png", "icon.svg"):
