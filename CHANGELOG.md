@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.13 — Browser icon / favicon (30 Dec 2026)
+- 🎥 **Tab icon fixed (Rasel screenshot: generic globe):** KirraNVR now serves its own camera icon at `/favicon.ico` (16/32/48), `/favicon.svg`, `/favicon-32.png`, `/favicon-16.png` and `/apple-touch-icon.png` (180), embedded in `app.py` so single-file installs work, linked cache-busted (`?v=0.3.13`) from the main, login and setup pages; Desktop Agent Configure page and docs site get the same icon. Hard-refresh once after updating if the old globe is cached.
+
+## 0.3.12 — Cloud & Shares password field width (30 Dec 2026)
+- Password field in Cloud & Shares is now full width with the show/hide eye inside, matching server/username/domain fields.
+
 ## 0.3.11 — Cloud & Shares rclone GUI (30 Dec 2026)
 - Settings → Recording → Cloud & Shares now matches KirraBackup & Sync: left submenu + Connected Remotes tree (Test/Browse/Configure/Edit/Delete, expandable shares), right Cloud remotes form (SMB/SFTP/WebDAV/S3/B2/Drive/OneDrive/Dropbox/Box/pCloud type fields, 1️⃣ Test connection, 2️⃣ Add remote, ↻ Refresh). Same rclone remote code as KirraBackup, adapted only for the NVR recording-destination binding (Browse → Configure selects the folder; Sync local-cache fallback / Mount destination switch preserved). Credentials only in rclone config (0600, obscured/masked).
 

@@ -1291,7 +1291,7 @@ class AgentWebUI:
         checked = lambda v: " checked" if v else ""
         return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<title>KirraNVR Desktop Agent — Configure</title><style>
+<title>KirraNVR Desktop Agent — Configure</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 96'><rect width='96' height='96' rx='20' fill='%23241a4d'/><rect x='14' y='30' width='48' height='36' rx='8' fill='%23f5c542'/><path d='M62 42l20-10v32L62 54z' fill='%23f5c542'/><circle cx='38' cy='48' r='10' fill='%23241a4d'/><circle cx='38' cy='48' r='4' fill='%23fff'/></svg>"><style>
 body{{font-family:system-ui,sans-serif;background:#17112e;color:#f2eefc;margin:0;padding:16px}}
 main{{max-width:760px;margin:auto}} .card{{background:#241a45;border:1px solid #45357a;border-radius:14px;padding:16px;margin:12px 0}}
 h1{{font-size:24px}} label{{display:block;margin:10px 0 4px}} input[type=text],input[type=password],input[type=url],select{{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #6656a3;background:#120d24;color:#fff}}

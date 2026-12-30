@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.12"
+VERSION = "0.3.13"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 # Windows Desktop Agent BuildKit, bundled with the app and served from
 # Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
@@ -3613,10 +3613,225 @@ def snapshot(cam,strict=False):
       f'<text x="50%" y="56%" fill="#ffd" font-family="sans-serif" font-size="16" text-anchor="middle">Check camera account username/password, then Test again</text></svg>').encode()
     return svg,"image/svg+xml"
 
+# Browser icon (Rasel 30 Dec: tab showed the generic globe). Embedded so the
+# single-file install (app.py only) serves it too; same artwork as
+# assets/icon.svg. Cache-busted with ?v=VERSION in every page head.
+ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" rx="20" fill="#241a4d"/><rect x="14" y="30" width="48" height="36" rx="8" fill="#f5c542"/><path d="M62 42l20-10v32L62 54z" fill="#f5c542"/><circle cx="38" cy="48" r="10" fill="#241a4d"/><circle cx="38" cy="48" r="4" fill="#fff"/></svg>'
+_ICON_B64 = {
+ "favicon.ico": (
+  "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"
+ ),
+ "favicon-32.png": (
+  "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAE7ElEQVR42r2Xa4hVVRTHf2vvfc7ce+femTszTcIklKUlhEFEZZYM"
+  "aSaVPRCsDxVhJFFRfSmGMlKTQCVQiSSKCMqMKNDIgqxAv2gviJ720DSwqRydmsaZ+zjn7NWHc6/TjOPY0DgbDhzOY63/+u+1/msv"
+  "AYAVBlb58zpunmOEh1W1E7QdMEzM8iA9IrLLKxv3d7+9u+5TYImFN5PpHYtWCHa5iAm8JoAysUswYlH1kZI8va97+ypYYi18p9M7"
+  "Fj3pbHaV18goiQekdk3k0ppt62z26mL+XO3t37ZTZky54TKs/VhRX6N8oh2fAATwghiSZLZRK10iVmqUn27nNR+KiBW10uVU6fQk"
+  "gBgmbYnxmqBKpxGRtkmMfgQL0ubG/ErGnWXjXqMCMAa8hyj+74aMQOBI83yMYEaCdKMZGhgUGkKlrVlPrQaaZk+5Ihz9S8jndCTX"
+  "WAvVKA0qCIaDcCMjPzYodF4S89iyKu1FRXUoObwO/WxM+lxrTmIPb+1wbHgtJHBpxMZAHEPvn8JZZyqNWeW3I0LghuzY1sIFK+sU"
+  "VSOYeqayZU2Js6d6nIHGDGQzEIbQ2qQ0tShNeSU0kGlI32cykM/ClVcmHD5s+PxbS0MIf/4t5LJw28KYjU+U6Tli+ORrSy47BMD9"
+  "m/pyRbh4ZkxLUenrE5yFuijnc8oPByzfH3S0FT2XXhgjpKBFIE7AlWDuxTEbNgc052HpLRFLb64yc5qHhqFvx8wBqUmSMbV7hVxG"
+  "efb1kPWvhvT0lMhkAxbMCVj/aIliIaXZ1rYkCODuWyIeuqPK+dM8SVX4q09oKuqoVeVOUqTpnntobFQ+3ONYuSmktVm4/c65/Lj3"
+  "IFs/+J32lgwbukpEkWAMlErC7FkJ18yO8YnQ3yeISZPQyDjK8N91LQZ27GmgNDhA17p7uef+W/nlQDfXzXuQXZ9V+OOIobVJieKh"
+  "xOsfEERSx5Bu40nLdzwC44IUbxA4RARF/3fXdqcUTIX5l1d5aWuONatf4csvfmLvN/v5+eAgdy82TGn3DAykW1BvdYW8EkdCqczx"
+  "5+NioB6UNTA4IFw7J2L5PTGDpYQXnv+ATz8/xPWdluXLykRRSrf3kMkqn3xlefSZDId6hEJRCcO0Qk4m024051JLQFuDVy4Lj9xV"
+  "YeGcmO8OhJxRTLjiogrOQbWaRlmX4EoVnnsj4P3djsXXRNx1U8S0qR6C0UEcB+AVMg3Klz9Y/u4XmgtKqSxYk4IaLAuzZiTMujAB"
+  "D5VBIUlS/VcgFDA5+PgrS0sTlKuw6Y2QN3cELJ4f8cCdVcLwRBAyveNGHSnFC2bHPL6skvaCYVIsw6VYht7HKmz90LHu5RBr04qw"
+  "JhWfvmPCOR2ebAMcOjxciocBqCvisZKQzypttV5wyuYuUKrAH0cNucxwwakDqVRTlsOxmlF9K/I5JUmgu0fG1Y4LjYr3J5ZwnIBz"
+  "/7Ed1xXQSIp2XId/P/7Dihvr6Drho8FozKnq0VqaTYK7YccYVPWoEWGXEQvpXDBZ/r0RS+o70bWqiU4iC7XoE5VE19regZ9+bS3M"
+  "UGez87zGNSbktIxmddvOZozXaOW+39/dYmGJ7e3ftrOYPxfBXmXEOUVPw4wgYsQZIPZaXb2ve/tTx4dTWGF6+1/c2VKY+ZGIFoAz"
+  "gNwEsuBBDiO85+G+/d3vbE7H803+H68qGRbAqa/TAAAAAElFTkSuQmCC"
+ ),
+ "favicon-16.png": (
+  "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACK0lEQVR42o2Tv0uVYRTHP9/nfd57r5pda5HrUqAUDQlBQ5OES4OK"
+  "NNogQS0RRYproK2G/gFBTS1Bk1KUDZGDQU0tRSBulQX+unq7P973OQ3v1RKTOnA4w3N+Pd/v9wigu2tw3BFNGKETUNP/ZgaYcKuB"
+  "9P7yl/kZ9ZSG7jgXzxoJZsb/mCSEJ4TGmHpKg+uSKxrBJLnD5u5vbUE4mYVNj9RhGE5SkkL4yxJRBE5glkUkF4KB1OEBk9DPGnS0"
+  "Qy5nJMnuquAj2NwWjQRa8rBdgTQVba2GGeYjh8oVMXyxwd0bdUih/QjkYsdOJaWeiO9r4vpkgU8rjgu9KadPBuZee+IYeYA0hYG+"
+  "lFIpJa06Hs8Zz99UmbhW4NwZo7MzcLk/wUdw62qNpXeeJy9j8jnD7a5arYHFjheLCY8WeukfucfYdBsbm0alLG5fqTM+WiPvYGsn"
+  "qwE4gLqFrGMujghBe+jrEGV4yNBtKYDqxqW+mNW1D8w/fM/MRJ5jReFiY/pBnjg2bo7WOdqW1ew1iCJ4thhx/myCJcbIgBgdLlCp"
+  "BtY24Md6xNNXno8rjoUlz6kTgULOCAbq6RoKEqrW4HjRyOfYT6OHjS1Ra2Q0lisQ/qQRkFn2uLUjrNy8BMuiWaaF2EMjgdY8ICOE"
+  "bIbHbENyxWDBfCRHdIiUm38OBthvKTvQlOQlOWfNxAN+4Jick7xAU9Ha9ue3He3dZeF6wdp2c/5xzt8CyeTy1/nZXytr+r9tEyNo"
+  "AAAAAElFTkSuQmCC"
+ ),
+ "apple-touch-icon.png": (
+  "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"
+  "RU5ErkJggg=="
+ ),
+}
+FAVICON_PATHS = {
+ "/favicon.ico": ("favicon.ico", "image/x-icon"),
+ "/favicon.svg": (None, "image/svg+xml"),
+ "/favicon-32.png": ("favicon-32.png", "image/png"),
+ "/favicon-16.png": ("favicon-16.png", "image/png"),
+ "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+ "/apple-touch-icon-precomposed.png": ("apple-touch-icon.png", "image/png"),
+}
+def favicon_links():
+    v = VERSION
+    return (f'<link rel="icon" href="/favicon.ico?v={v}" sizes="16x16 32x32 48x48">'
+            f'<link rel="icon" type="image/svg+xml" href="/favicon.svg?v={v}">'
+            f'<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v={v}">'
+            f'<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png?v={v}">'
+            f'<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v={v}">'
+            '<meta name="theme-color" content="#241a4d">')
+def favicon_bytes(path):
+    name, _ctype = FAVICON_PATHS[path]
+    if name is None:
+        return ICON_SVG.encode()
+    return base64.b64decode(_ICON_B64[name])
+
+
 # ---------------------------------------------------------------- UI
 PAGE = r"""<!doctype html><html><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1">
-<title>KirraNVR — easy cameras for KirraNAS</title><style>
+<title>KirraNVR — easy cameras for KirraNAS</title>__FAVICON__<style>
 body{font-family:system-ui;background:#17102b;color:#f3efff;margin:0}
 header{background:#241a45;padding:12px 18px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:5}
 header b{font-size:22px}.tag{color:#e8b64c;font-size:13px}
@@ -3710,7 +3925,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 @media(max-width:820px){.cloudWrap{grid-template-columns:1fr}.cloudRight .pathrow{grid-template-columns:1fr}}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.12</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.13</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -4033,7 +4248,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.12</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.13</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -4045,6 +4260,8 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
+<p><b>What's new in 0.3.13</b></p><ul>
+<li>🎥 <b>Browser tab icon:</b> KirraNVR camera icon (favicon + Apple touch icon) on main, login and setup pages — no more generic globe. Hard-refresh once if cached.</li></ul>
 <p><b>What's new in 0.3.12</b></p><ul>
 <li>🖥️ <b>System tab:</b> host/version/uptime, CPU/memory/disk graphs, camera/recorder status and warnings in one place.</li>
 <li>📁 <b>Recording destination picker:</b> local folder, mounted network share or rclone mount — Test before switching; old recordings are preserved and stay playable.</li>
@@ -4069,7 +4286,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.12</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.13</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d,timeoutMs){const ctl=timeoutMs?new AbortController():null;const t=ctl?setTimeout(()=>ctl.abort(),timeoutMs):null;try{const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined,signal:ctl?ctl.signal:undefined});return await r.json()}finally{if(t)clearTimeout(t)}}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -4121,7 +4338,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.12',appBuild='';
+let appVersion='0.3.13',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -4927,9 +5144,9 @@ load();setInterval(()=>{document.querySelectorAll('.cam img').forEach(i=>{i.src=
 </script></body></html>
 """
 
-PAGE=PAGE.replace("__PWHEALTH_JS__",PASSWORD_HEALTH_JS)
+PAGE=PAGE.replace("__PWHEALTH_JS__",PASSWORD_HEALTH_JS).replace("__FAVICON__",favicon_links())
 
-LOGIN = """<!doctype html><html><head><meta charset=utf-8><title>KirraNVR login</title>
+LOGIN = """<!doctype html><html><head><meta charset=utf-8><title>KirraNVR login</title>__FAVICON__
 <style>body{font-family:system-ui;background:#17102b;color:#fff;display:grid;place-items:center;height:100vh}
 form{background:#241a45;padding:28px;border-radius:16px;text-align:center}input,button{display:block;margin:10px 0;padding:10px;width:260px;border-radius:8px}
 button{background:#e8b64c;border:0;font-weight:700}.tag{color:#e8b64c}</style></head><body>
@@ -4950,7 +5167,7 @@ new MutationObserver(()=>pwEyes()).observe(document.body,{childList:true,subtree
 document.addEventListener('DOMContentLoaded',()=>pwEyes());pwEyes();
 </script></body></html>"""
 
-SETUP = """<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>KirraNVR setup wizard</title>
+SETUP = """<!doctype html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>KirraNVR setup wizard</title>__FAVICON__
 <style>body{font-family:system-ui;background:#17102b;color:#fff;display:grid;place-items:center;min-height:100vh;margin:0;padding:16px;box-sizing:border-box}
 .card{background:#241a45;padding:28px;border-radius:16px;max-width:440px;width:100%;box-sizing:border-box}
 input,button{display:block;margin:10px 0;padding:11px;width:100%;border-radius:8px;box-sizing:border-box}
@@ -4995,7 +5212,7 @@ def login_page(err=""):
            '<br>Want your own KirraNVR account? Sign in above first, then open '
            '<a href="/setup" style=color:#e8b64c>/setup</a>.'
            if st["needs_setup"] else "")
-    return LOGIN.replace("{err}",err).replace("{oidc}",oidc).replace("{setup}",setup)
+    return LOGIN.replace("__FAVICON__",favicon_links()).replace("{err}",err).replace("{oidc}",oidc).replace("{setup}",setup)
 
 def setup_page(err=""):
     cfg=load_config(); st=setup_state(cfg)
@@ -5011,7 +5228,7 @@ def setup_page(err=""):
     note=("You can also create a KirraNVR account later: sign in first, then open /setup."
           if not st["fresh"] else
           "After setup you land in KirraNVR to discover and add cameras.")
-    return SETUP.replace("{err}",err).replace("{choices}",choices).replace("{note}",note).replace("__PWHEALTH_JS__",PASSWORD_HEALTH_JS)
+    return SETUP.replace("__FAVICON__",favicon_links()).replace("{err}",err).replace("{choices}",choices).replace("{note}",note).replace("__PWHEALTH_JS__",PASSWORD_HEALTH_JS)
 
 def pam_auth(username, password):
     """Host PAM login (same approach as KirraNAS/KirraDisk).
@@ -5084,6 +5301,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_GET(self):
         path = urlparse(self.path).path
+        if path in FAVICON_PATHS:
+            body = favicon_bytes(path)
+            self.send_response(200)
+            self.send_header("Content-Type", FAVICON_PATHS[path][1])
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers(); self.wfile.write(body); return
         if path == "/logout":
             self.send_response(302); self.send_header("Location","/login")
             self.send_header("Set-Cookie","kirranvr=; Max-Age=0; Path=/")
