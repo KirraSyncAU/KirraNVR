@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """KirraNVR — easy, graphical NVR for KirraNAS and any Linux server.
 
-Clean-room original implementation by KirraSyncAU. Feature *ideas* were
-studied from iSpy/Agent DVR (proprietary, subscription for remote/AI),
-Frigate (MIT code, trademark reserved) and OpenNVR (AGPL-3.0) — no code,
-branding or assets from any of them are used here; they are credited as
-reference/inspiration only. See docs/DESIGN.md.
+KirraSyncAU's own clean-room creation, designed from Rasel Mahmud's
+brief — original implementation, no third-party code, branding or
+assets used here. See docs/DESIGN.md.
 
 Phase 1: auto-discovery (ONVIF WS-Discovery, mDNS, RTSP/HTTP subnet scan)
 with brand/model/stream suggestions and one-click add, live view grid

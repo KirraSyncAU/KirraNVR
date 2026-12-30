@@ -6,26 +6,20 @@ KirraSyncAU engineering team (Ashi and Arizrah, AI development assistants).
 
 ## Why
 
-Existing NVRs are powerful but hard to set up: Frigate needs YAML editing
-and knowing each camera's RTSP path; iSpy/Agent DVR has a huge camera
-database but remote access/AI are subscription features; OpenNVR is an
-AI platform first. Rasel's brief (24 Dec 2026): **user ease and graphical
+Existing NVRs are powerful but hard to set up: YAML editing, hunting
+for each camera's RTSP path, and remote access/AI locked behind
+subscriptions. Rasel's brief (24 Dec 2026): **user ease and graphical
 configuration, auto-discover cameras, adding suggestions** — a normal
 user should plug in a camera, press Discover, pick the suggestion, type
 the camera password, and be recording. No YAML, no RTSP path hunting.
 
-## Reference projects (ideas only — clean-room, no code/branding copied)
+## Our own creation
 
-| Project | Licence | What we learned | What we do differently |
-|---|---|---|---|
-| iSpy / Agent DVR (ispysoftware/ispy) | Proprietary; free local personal use, subscription for remote/AI/business | Huge per-brand camera database, network camera wizard, ONVIF available-list | Open source MIT, no subscription, brand profiles built-in, KirraNAS SSO |
-| Frigate (blakeblackshear/frigate) | MIT code; "Frigate" trademark reserved | Motion-gated local AI object detection, sub-stream detect / main-stream record, retention by event, low-latency live | Graphical setup instead of YAML; discovery + suggestions; AI is phase 2, optional accelerator |
-| OpenNVR (open-nvr/open-nvr) | AGPL-3.0 core, Apache-2.0 SDKs | Any-camera/any-model contract, camera network isolation, audit trail, app catalog | Simpler home/small-site focus; camera VLAN guidance; no AGPL code used |
-
-Upstream projects are credited here as inspiration. KirraNVR contains no
-code, assets or branding from them and does not fork them. Optional future
-integration (e.g. running Frigate as a KirraNAS bundle behind the
-gatekeeper, credited upstream) remains possible under its MIT licence.
+KirraNVR is designed and built by KirraSyncAU from Rasel's brief — an
+original, clean-room implementation. No third-party NVR code, assets
+or branding are used, and nothing is forked. Camera brand names appear
+only where needed for factual compatibility (brand profiles, stream
+paths and setup notes for cameras people already own).
 
 ## Phase 1 (built)
 
@@ -96,13 +90,13 @@ gatekeeper, credited upstream) remains possible under its MIT licence.
 
 ## Roadmap
 
-- **Phase 2 — motion/AI (Frigate-style)**: motion gating on sub-stream,
+- **Phase 2 — motion/AI**: motion gating on sub-stream,
   local object detection (person/vehicle/animal; CPU/OpenVINO/Coral
   optional), zones/masks drawn in UI, event clips + snapshots, alerts
   (webhook/email/push), retention by event type, timeline playback.
 - **Phase 3**: ONVIF PTZ control + presets, two-way audio where supported,
   ONVIF event subscription, camera VLAN wizard (isolate cameras, no
-  internet route — OpenNVR-style), Home Assistant MQTT discovery,
+  internet route), Home Assistant MQTT discovery,
   face/plate recognition opt-in, mobile PWA push, multi-site.
 - **Essential Eight**: 2FA/passkeys via KirraNAS SSO, audit log, camera
   credential vaulting in KirraVault, offline/immutable recording copy via

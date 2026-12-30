@@ -238,9 +238,9 @@ led by founder Rasel Mahmud — concept, product vision and project
 management — with development executed by Ashi and Arizrah as part of the
 KirraSyncAU team.
 
-MIT licensed. Feature ideas were studied from iSpy/Agent DVR, Frigate
-(MIT) and OpenNVR (AGPL-3.0) as reference only — clean-room
-implementation, no code or branding copied; see docs/DESIGN.md and
+MIT licensed. KirraNVR is KirraSyncAU's own clean-room creation —
+original implementation, no third-party code or branding copied;
+see docs/DESIGN.md and
 [COPYRIGHT.md](COPYRIGHT.md). Copyright contact: KirraSyncAU@gmail.com
 
 **🎙 Desktop microphone (opt-in, default OFF):** in the agent Configure page, Detect, pick a microphone and tick **Record microphone** only if you want sound. MIC LIVE shows in agent + KirraNVR, mute/pause closes the mic instantly, recordings get synced AAC audio and Live view has live listen. Unticked = microphone never opened.
