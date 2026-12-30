@@ -72,11 +72,9 @@ LAN claiming admin on an existing install.
   PC as new is refused with a plain conflict message (revoke the old
   token first for a replacement PC, then its camera is reassigned,
   recordings kept). See
-  [agent/README.md](agent/README.md). Windows: BuildKit zip, one
-  double-click (`Build-All.cmd`, winget auto-installs Python/Inno/
-  .NET/WiX 5.0.2/FFmpeg) builds Setup EXE + MSI with native system
-  tray, logon task and ProgramData config — same kit structure as
-  KirraBackup/KirraWatch. Honest limits: JPEG frame-push
+  [agent/README.md](agent/README.md). Windows: ready Setup EXE / MSI
+  download from KirraNVR itself (Sources → 💻 Desktop Agents) with
+  native system tray, logon task and ProgramData config. Honest limits: JPEG frame-push
   (default 5 fps, no audio); Windows EXE/MSI are built by Rasel on
   his desktop for releases.
 
@@ -173,7 +171,7 @@ work the same way everywhere, including Windows.
 | 🐧 Native (Debian/Ubuntu) | `curl -fsSL https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/main/install.sh \| sudo bash` then open `http://<server-ip>:8770/` | Any Linux server / NAS |
 | 🐳 Docker | `docker build -t kirranvr . && docker run -d --name kirranvr --network host -v kirranvr-data:/data kirranvr` | Docker hosts |
 | 📦 LXC (Proxmox) | Create a Debian 12 LXC (unprivileged + nesting, onboot), then run the native curl install inside it | Proxmox test/production CT |
-| 🪟 Windows Desktop Agent EXE/MSI | BuildKit: unzip, double-click `Build-All.cmd` (winget installs Python/Inno/.NET/WiX/FFmpeg), install the Setup EXE or MSI it builds; tray → Configure opens `http://127.0.0.1:8771/` | Adding a Windows PC webcam — see [agent/README.md](agent/README.md) |
+| 🪟 Windows Desktop Agent EXE/MSI | Download the ready Setup EXE (or MSI) from KirraNVR: Sources → 💻 Desktop Agents; run it, tray → Configure opens `http://127.0.0.1:8771/` | Adding a Windows PC webcam — see [agent/README.md](agent/README.md) |
 
 ![First-run setup wizard](docs/screenshots/10-setup-wizard.svg)
 
@@ -182,19 +180,22 @@ KirraNAS SSO, create your own KirraNVR admin, or use your Linux account.
 
 ![Desktop Agent token panel](docs/screenshots/08-desktop-agent.svg)
 
-**Download Windows agent:** Sources → 💻 Desktop Agents →
-**⬇️ Download Windows agent (BuildKit 0.3.7)** serves
-`KirraNVRAgent-BuildKit-0.3.7.zip` (63,692 bytes, SHA256
-`ece52d5e67e0ebd98c6ef1c57e1edfab2461e1164470bb849142a257e1afe148`)
-bundled with KirraNVR (`downloads/` in this repo, stored
-base64 as `.zip.b64` and decoded + hash-verified by the app;
-single-file installs fetch the same file from GitHub main — no
-release needed). It is
-the **BuildKit, not a ready EXE/MSI**: unzip on the Windows PC,
-double-click `Build-All.cmd` to build the Setup EXE + MSI there, run
-the installer, then tray → Configure (`http://127.0.0.1:8771/`), Pair
+**Download Windows agent (EXE / MSI only):** Sources → 💻 Desktop Agents →
+**⬇️ Download Windows agent (EXE / MSI 0.3.7)** serves the ready
+`KirraNVRAgent-Setup-0.3.7.exe` (144,779,265 bytes, SHA256
+`8d24045473342fcdc6ebcdc8dd368ff7a347c2ed9a558c15652105ea27d323b9`) and
+`KirraNVRAgent-0.3.7.msi` (155,279,360 bytes, SHA256
+`98fecf4d28fde3ab30ffe49617472aed33f436ce345e8166aac697c4d3ba1aef`)
+from this KirraNVR (admin-only, hash verified, resume supported) — no
+build kit download, nothing to build on the Windows PC. The large
+installers are not in git: an admin places them in the server downloads
+folder (`/opt/kirranvr/downloads`, `/srv/kirranvr/downloads`, or
+`$KIRRANVR_DOWNLOADS_DIR` — see [downloads/README.md](downloads/README.md));
+until then the card says plainly they are not hosted yet. Run the EXE
+(or MSI), then tray → Configure (`http://127.0.0.1:8771/`), Pair
 new desktop for the one-time code, Detect cameras, check the live
-preview and Confirm.
+preview and Confirm. No Windows server download is offered — the
+KirraNVR server runs on Linux/KirraNAS/Docker/LXC.
 
 **Desktop Agent token:** Sources → 💻 Desktop Agents — unique token per
 desktop, always-visible panel (Agent URL, hostname/IP/port/status),

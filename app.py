@@ -25,41 +25,67 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.14"
+VERSION = "0.3.15"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
-# Windows Desktop Agent BuildKit, bundled with the app and served from
-# Sources -> Desktop Agents (Rasel 30 Dec). This is the build kit, not a
-# ready EXE/MSI: unzip on the Windows PC, double-click Build-All.cmd and
-# it builds the EXE + MSI there. No GitHub release is published for it;
-# the raw-main URL is only a fallback for single-file (app.py-only)
-# installs that have no downloads/ folder beside them.
-AGENT_BUILDKIT = {
- "version":"0.3.7",
- "filename":"KirraNVRAgent-BuildKit-0.3.7.zip",
- "size":63692,
- "sha256":"ece52d5e67e0ebd98c6ef1c57e1edfab2461e1164470bb849142a257e1afe148",
- "download_path":"/api/agent/buildkit/download",
- # In the repo the zip is stored base64 (.zip.b64): the GitHub push
- # path is UTF-8 only. A real .zip beside app.py wins when present.
- "fallback_url":("https://raw.githubusercontent.com/KirraSyncAU/KirraNVR/"
-                 "main/downloads/KirraNVRAgent-BuildKit-0.3.7.zip.b64"),
-}
-def agent_buildkit_bytes():
-    """Bundled BuildKit zip bytes (real .zip, else decoded .zip.b64),
-    or None for a single-file install with no downloads/ folder."""
-    for base in (ROOT, Path(__file__).resolve().parent):
-        f = base / "downloads" / AGENT_BUILDKIT["filename"]
-        if f.is_file(): return f.read_bytes()
-        b = base / "downloads" / (AGENT_BUILDKIT["filename"] + ".b64")
-        if b.is_file():
-            try: return base64.b64decode(b.read_bytes())
-            except Exception: return b""
+# Windows Desktop Agent installers — EXE and MSI ONLY (Rasel 30 Dec:
+# no build-kit download from the app, for agent or server; the kit
+# stays in agent/ in the repo for developers). The ready installers are
+# large (~145-155 MB) so they are NOT in git: an admin places them in a
+# downloads folder on this server and KirraNVR serves them from
+# Sources -> Desktop Agents (admin-only, hash verified, Range/resume).
+AGENT_DOWNLOADS = [
+ {"kind":"exe","label":"Setup EXE (recommended)","version":"0.3.7",
+  "filename":"KirraNVRAgent-Setup-0.3.7.exe","size":144779265,
+  "sha256":"8d24045473342fcdc6ebcdc8dd368ff7a347c2ed9a558c15652105ea27d323b9",
+  "download_path":"/api/agent/download/exe",
+  "content_type":"application/vnd.microsoft.portable-executable"},
+ {"kind":"msi","label":"MSI (for managed / silent deployment)","version":"0.3.7",
+  "filename":"KirraNVRAgent-0.3.7.msi","size":155279360,
+  "sha256":"98fecf4d28fde3ab30ffe49617472aed33f436ce345e8166aac697c4d3ba1aef",
+  "download_path":"/api/agent/download/msi",
+  "content_type":"application/x-msi"},
+]
+_AGENT_DL_HASH_CACHE = {}   # (path,size,mtime) -> sha256
+def agent_download_dirs():
+    """Folders searched for the hosted EXE/MSI, in order."""
+    dirs = []
+    env = os.environ.get("KIRRANVR_DOWNLOADS_DIR","").strip()
+    if env: dirs.append(Path(env))
+    dirs += [ROOT / "downloads", Path("/srv/kirranvr/downloads"),
+             Path(__file__).resolve().parent / "downloads"]
+    out = []
+    for d in dirs:
+        if d not in out: out.append(d)
+    return out
+def agent_download_entry(kind):
+    for e in AGENT_DOWNLOADS:
+        if e["kind"] == kind: return e
     return None
-def agent_buildkit_info():
-    bundled = agent_buildkit_bytes() is not None
-    return {**AGENT_BUILDKIT, "bundled": bundled,
-            "source": "bundled with this KirraNVR" if bundled else
-                      "GitHub (KirraSyncAU/KirraNVR main, downloads/)"}
+def agent_download_file(entry):
+    """Hosted installer Path for entry, or None if not placed yet."""
+    for d in agent_download_dirs():
+        f = d / entry["filename"]
+        try:
+            if f.is_file(): return f
+        except OSError: pass
+    return None
+def agent_download_sha256(path):
+    st = path.stat(); key = (str(path), st.st_size, int(st.st_mtime))
+    if key not in _AGENT_DL_HASH_CACHE:
+        h = hashlib.sha256()
+        with open(path,"rb") as fh:
+            for chunk in iter(lambda: fh.read(1024*1024), b""): h.update(chunk)
+        _AGENT_DL_HASH_CACHE.clear(); _AGENT_DL_HASH_CACHE[key] = h.hexdigest()
+    return _AGENT_DL_HASH_CACHE[key]
+def agent_downloads_info():
+    out = []
+    for e in AGENT_DOWNLOADS:
+        f = agent_download_file(e)
+        out.append({**e, "hosted": f is not None,
+            "source": ("hosted on this KirraNVR ("+str(f.parent)+")") if f
+                      else "not hosted on this KirraNVR yet"})
+    return {"version": AGENT_DOWNLOADS[0]["version"], "files": out,
+            "place_in": [str(d) for d in agent_download_dirs()]}
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
 REC_HEALTH = {}         # cam_id -> {state,since,last_error,restarts,codec}
@@ -1493,7 +1519,7 @@ def user_action(data, session=None):
     if act=="probe":
         one=probe_agent_ip(data.get("ip",""))
         if not one:
-            return {"ok":False,"error":"No KirraNVR Agent answered on that IP (identity port 8772). Check the agent is running and on this network; older agents need the updated BuildKit for scan identity."}
+            return {"ok":False,"error":"No KirraNVR Agent answered on that IP (identity port 8772). Check the agent is running and on this network; older agents need the updated agent installer for scan identity."}
         status,pub=_agent_pairing_status(cfg,one)
         one["status"]=status
         return {"ok":True,"agents":[one],
@@ -2068,7 +2094,7 @@ def agent_panel_info(cfg,base_url="",session=None):
             "pair_endpoint":base+"/api/agent/pair",
             "hostname":socket.gethostname(),"lan_ip":_lan_ip(),
             "port":port,"token_count":len(toks),"last_used":last_used,
-            "status":status,"buildkit":agent_buildkit_info(),
+            "status":status,"agent_downloads":agent_downloads_info(),
             "reveal_mode":reveal_mode(cfg,session),
             "warning":"Each desktop gets its own token. Pair/create a token for each computer; do not copy another desktop's token. Same PC again after delete-data/Windows reinstall: use Reconnect this PC (preferred) or reveal/reuse its existing token — camera and recordings are preserved, no duplicate. Generate NEW only if the token is compromised; it replaces only that desktop's token, other desktops are unaffected."}
 def verify_admin_reveal(cfg,session,password):
@@ -3933,7 +3959,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 @media(max-width:820px){.cloudWrap{grid-template-columns:1fr}.cloudRight .pathrow{grid-template-columns:1fr}}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.14</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.15</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=sources>📡 Sources</button>
@@ -4012,28 +4038,32 @@ desktop</b>, and Pause/Stop there stops it instantly (privacy). Tokens are gener
 KirraNVR (KirraNAS does not mint them) and stored encrypted; revoke any time.
 Configure the agent in its browser page:
 <b>http://127.0.0.1:8771/</b> on that desktop (tray → Configure opens it).</p>
-<div class=card style="margin:8px 0"><b>⬇️ Download Windows agent (BuildKit 0.3.7)</b>
-<p class=muted>Get the agent for a Windows PC straight from this KirraNVR — no
-GitHub trip needed. This download is the <b>BuildKit zip, not a ready-made
-EXE/MSI</b>: unzip it on that Windows computer and double-click
-<b>Build-All.cmd</b> — it installs what it needs (Python, Inno Setup, WiX,
-FFmpeg via winget) and builds the <b>Setup EXE and MSI</b> there; then run
-either installer. Upgrading keeps the saved config/token (no re-pair).</p>
-<div class=row><a href="/api/agent/buildkit/download" download><button>⬇️ Download Windows agent — KirraNVRAgent-BuildKit-0.3.7.zip</button></a>
-<span class=muted>Version <b>0.3.7</b> · 63,692 bytes (~57 KB) · <span id=agentBuildkitSource>bundled with this KirraNVR</span></span></div>
-<div class=row><label>SHA256</label><input id=agentBuildkitSha readonly size=66
-value="ece52d5e67e0ebd98c6ef1c57e1edfab2461e1164470bb849142a257e1afe148">
-<button class=ghost onclick=copyTextEl('agentBuildkitSha','SHA256 copied')>📋 Copy</button></div>
+<div class=card style="margin:8px 0"><b>⬇️ Download Windows agent (EXE / MSI 0.3.7)</b>
+<p class=muted>Get the ready-made agent installer for a Windows PC straight
+from this KirraNVR — no GitHub trip, nothing to build. Download the
+<b>Setup EXE</b> (recommended) or the <b>MSI</b> (managed/silent deployment),
+run it on that Windows computer, keep the tray/agent ticks. Upgrading keeps
+the saved config/token (no re-pair).</p>
+<div class=row><a href="/api/agent/download/exe" download><button>⬇️ Download Windows agent — KirraNVRAgent-Setup-0.3.7.exe</button></a>
+<span class=muted>Version <b>0.3.7</b> · 144,779,265 bytes (~138 MB) · <span id=agentExeSource>hosted on this KirraNVR</span></span></div>
+<div class=row><label>EXE SHA256</label><input id=agentExeSha readonly size=66
+value="8d24045473342fcdc6ebcdc8dd368ff7a347c2ed9a558c15652105ea27d323b9">
+<button class=ghost onclick=copyTextEl('agentExeSha','SHA256 copied')>📋 Copy</button></div>
+<div class=row><a href="/api/agent/download/msi" download><button class=ghost>⬇️ Download MSI — KirraNVRAgent-0.3.7.msi</button></a>
+<span class=muted>Version <b>0.3.7</b> · 155,279,360 bytes (~148 MB) · <span id=agentMsiSource>hosted on this KirraNVR</span></span></div>
+<div class=row><label>MSI SHA256</label><input id=agentMsiSha readonly size=66
+value="98fecf4d28fde3ab30ffe49617472aed33f436ce345e8166aac697c4d3ba1aef">
+<button class=ghost onclick=copyTextEl('agentMsiSha','SHA256 copied')>📋 Copy</button></div>
+<p class=muted id=agentDownloadHostNote style=display:none></p>
 <p class=muted>Check it on Windows (PowerShell):
-<code>Get-FileHash .\KirraNVRAgent-BuildKit-0.3.7.zip -Algorithm SHA256</code>
-— it must match the SHA256 above before you build.</p>
-<p class=muted><b>Steps:</b> 1) Download + unzip on the Windows PC.
-2) Double-click <b>Build-All.cmd</b> and let it build the EXE/MSI.
-3) Run the Setup EXE (or MSI), keep the tray/agent ticks.
-4) Tray → <b>Configure</b> opens <b>http://127.0.0.1:8771/</b> on that PC.
-5) Below, press <b>🔗 Pair new desktop</b> and type the one-time code in the
+<code>Get-FileHash .\KirraNVRAgent-Setup-0.3.7.exe -Algorithm SHA256</code>
+(or the .msi) — it must match the SHA256 above before you install.</p>
+<p class=muted><b>Steps:</b> 1) Download the EXE (or MSI) on the Windows PC.
+2) Run the installer, keep the tray/agent ticks.
+3) Tray → <b>Configure</b> opens <b>http://127.0.0.1:8771/</b> on that PC.
+4) Below, press <b>🔗 Pair new desktop</b> and type the one-time code in the
 agent page (it collects its token automatically) — or Create token and paste it.
-6) In the agent page: <b>Detect cameras</b>, pick the webcam, check the
+5) In the agent page: <b>Detect cameras</b>, pick the webcam, check the
 <b>live preview</b>, then Confirm — approve it here if it shows as pending,
 and it appears in Live view. Pause/Stop on that PC stops streaming instantly.</p></div>
 <div class=card style="margin:8px 0"><b>🔑 Agent connection</b>
@@ -4256,7 +4286,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.14</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.15</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -4268,6 +4298,10 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
+<p><b>What's new in 0.3.15</b></p><ul>
+<li>⬇️ <b>Download Windows agent is now the ready EXE / MSI only</b> (agent 0.3.7, version + size + SHA256 shown, admin-only download with resume) — no kit to build on the Windows PC. If the installer is not hosted on this server yet, the card says so plainly and tells the admin where to place the files.</li></ul>
+<p><b>What's new in 0.3.14</b></p><ul>
+<li>🖥️ <b>System tab loads instantly</b> from cache with an Updating timestamp, then refreshes in the background.</li></ul>
 <p><b>What's new in 0.3.13</b></p><ul>
 <li>🎥 <b>Browser tab icon:</b> KirraNVR camera icon (favicon + Apple touch icon) on main, login and setup pages — no more generic globe. Hard-refresh once if cached.</li></ul>
 <p><b>What's new in 0.3.12</b></p><ul>
@@ -4278,12 +4312,12 @@ Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopene
 <li>♻️ <b>Storage loop guard + HDD banner:</b> green/yellow/red banner shows disk total/used/free, recordings size, estimated days left and keep-days retention. Yellow can be dismissed, red stays until fixed. Set minimum free GB, yellow-warning GB and maximum recordings GB in Settings → Recording — oldest finished segments delete first, the current recording is never touched, every cleanup is logged in Alerts.</li></ul>
 <p><b>What's new in 0.3.7</b></p>
 <ul class=muted>
-<li>⬇️ Download Windows agent in Sources → 💻 Desktop Agents — BuildKit 0.3.7 zip bundled in KirraNVR (version + SHA256 shown; Build-All.cmd builds the EXE/MSI)</li>
-<li>🛠️ Desktop Agent BuildKit 0.3.7 — Inno installer compile fix (upgrade/token preserved)</li>
+<li>⬇️ Download Windows agent in Sources → 💻 Desktop Agents — ready Setup EXE / MSI (version + SHA256 shown)</li>
+<li>🛠️ Desktop Agent 0.3.7 — Inno installer compile fix (upgrade/token preserved)</li>
 <li>📡 Sources menu — Other NVRs + 💻 Desktop Agents in one place; desktop cameras stay normal in Live/Playback with 💻 badge</li>
 <li>⬆️ Desktop Agent installer detects installed version and upgrades in place (config/token kept, no re-pair)</li>
 <li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
-<li>💻 Desktop Agent — your webcam in KirraNVR (pair/collect token, loopback browser config, tray, pause privacy; Windows BuildKit EXE+MSI)</li>
+<li>💻 Desktop Agent — your webcam in KirraNVR (pair/collect token, loopback browser config, tray, pause privacy; Windows EXE+MSI installer)</li>
 <li>❓ Help → ⭐ About (Kirra standard)</li>
 </ul>
 <p class=muted>Full history: <a href="https://github.com/KirraSyncAU/KirraNVR/blob/main/CHANGELOG.md" target=_blank rel=noopener style=color:#e8b64c>CHANGELOG</a>.
@@ -4294,7 +4328,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.14</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.15</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d,timeoutMs){const ctl=timeoutMs?new AbortController():null;const t=ctl?setTimeout(()=>ctl.abort(),timeoutMs):null;try{const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined,signal:ctl?ctl.signal:undefined});return await r.json()}finally{if(t)clearTimeout(t)}}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -4346,7 +4380,7 @@ document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
  ['rec','users','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.14',appBuild='';
+let appVersion='0.3.15',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -4827,8 +4861,16 @@ function copyTextEl(id,msg){const el=document.getElementById(id);
  .catch(()=>toast('Select the text and copy manually','info'));}
 function renderAgentPanel(){const p=agentPanel||{};
  const url=document.getElementById('agentUrl');if(url)url.value=p.agent_url||location.origin;
- const bk=document.getElementById('agentBuildkitSource');
- if(bk&&p.buildkit)bk.textContent=p.buildkit.source||bk.textContent;
+ const dl=(p.agent_downloads||{}).files||[];
+ dl.forEach(f=>{const el=document.getElementById(f.kind==='exe'?'agentExeSource':'agentMsiSource');
+  if(el)el.textContent=f.source||el.textContent;});
+ const hn=document.getElementById('agentDownloadHostNote');
+ if(hn){const missing=dl.filter(f=>!f.hosted);
+  if(missing.length){hn.style.display='';
+   hn.textContent='⚠️ Not hosted on this KirraNVR yet: '+missing.map(f=>f.filename).join(', ')
+    +'. Admin: place the file(s) in '+(((p.agent_downloads||{}).place_in||[])[0]||'the downloads folder beside KirraNVR')
+    +' on this server (or /srv/kirranvr/downloads), then reload this page — the download buttons will work. SHA256 above must match the placed file.';}
+  else hn.style.display='none';}
  const d=document.getElementById('agentPanelDetails');if(!d)return;
  const rows=[['Hostname',p.hostname],['LAN IP',p.lan_ip],['Port',p.port],
   ['Agent endpoint',p.agent_endpoint],['Tokens',p.token_count],
@@ -4875,7 +4917,7 @@ async function probeAgent(){const ip=document.getElementById('agentProbeIp').val
  const r=await api('/api/agent-tokens',{action:'probe',ip});
  notify(r);if(r.ok)renderScanAgents(r.agents||[]);}
 function renderScanAgents(list){const el=document.getElementById('agentScanResults');
- if(!list.length){el.innerHTML='<p>No Desktop Agents found yet. Start the agent on the desktop, check same network, or Probe its IP. Older agents: update from the latest BuildKit, then Detect + Confirm there.</p>';return;}
+ if(!list.length){el.innerHTML='<p>No Desktop Agents found yet. Start the agent on the desktop, check same network, or Probe its IP. Older agents: update with the latest agent installer above, then Detect + Confirm there.</p>';return;}
  el.innerHTML='<table><tr><th>Hostname</th><th>IP</th><th>Agent id</th><th>Camera</th><th>Status</th><th>Next step</th></tr>'+
   list.map(a=>`<tr><td><b>${esc(a.hostname||'—')}</b>${a.os?'<br><span class=muted>'+esc(a.os)+' · agent '+esc(a.agent_version||'')+'</span>':''}</td>
   <td>${esc(a.ip||'—')}</td><td>${esc(a.agent_id_short||(a.agent_id||'').slice(0,8)||'—')}</td>
@@ -5393,45 +5435,79 @@ class Handler(BaseHTTPRequestHandler):
                 "agent_panel":agent_panel_info(cfg,public_base(self.headers),self.session()) if _admin else {},
                 "audit":(cfg.get("audit") or [])[-30:] if _admin else [],
                 "version":VERSION,"build":BUILD,"demo":DEMO})
-        if path == AGENT_BUILDKIT["download_path"]:
-            # Admin only, like the token panel it sits in. Serve the
-            # bundled zip (hash verified first — never serve a tampered
-            # or truncated copy); single-file installs without
-            # downloads/ fall back to the same file on GitHub main.
+        adm = re.match(r"/api/agent/download/(exe|msi)$", path)
+        if adm or path.startswith("/api/agent/download"):
+            # Admin only, like the token panel it sits in. EXE/MSI only —
+            # any other agent download (incl. the old kit path) is 404.
+            if not adm:
+                return self.send_json({"ok":False,"error":
+                    "Not found. Windows agent downloads are the Setup EXE "
+                    "(/api/agent/download/exe) and MSI "
+                    "(/api/agent/download/msi) only."},404)
             if not can(self.session(),"admin"):
                 return self.send_json({"ok":False,"error":"Admin only."},403)
-            body = agent_buildkit_bytes()
-            if body is None:
-                # Single-file install: fetch the same kit (base64) from
-                # GitHub main, decode + hash-verify below, then serve.
-                try:
-                    with urllib.request.urlopen(
-                            AGENT_BUILDKIT["fallback_url"],timeout=20) as r:
-                        body = base64.b64decode(r.read())
-                except Exception:
-                    return self.send_json({"ok":False,"error":
-                        "BuildKit zip is not bundled with this install and "
-                        "could not be fetched from GitHub — check this "
-                        "NAS internet connection, or update KirraNVR."},502)
-            digest = hashlib.sha256(body).hexdigest()
-            if digest != AGENT_BUILDKIT["sha256"] or len(body) != AGENT_BUILDKIT["size"]:
+            entry = agent_download_entry(adm.group(1))
+            f = agent_download_file(entry)
+            if f is None:
                 return self.send_json({"ok":False,"error":
-                    "Bundled BuildKit zip does not match its published "
-                    "SHA256 — not serving it. Reinstall/update KirraNVR, "
-                    "or download downloads/"+AGENT_BUILDKIT["filename"]+
-                    " from github.com/KirraSyncAU/KirraNVR."},500)
-            audit_log(cfg,"agent_buildkit_download",
-                      {"version":AGENT_BUILDKIT["version"],
+                    entry["filename"]+" is not hosted on this KirraNVR yet. "
+                    "Admin: place it in "+str(agent_download_dirs()[0])+
+                    " on this server (or /srv/kirranvr/downloads), check its "
+                    "SHA256 is "+entry["sha256"]+", then try again.",
+                    "filename":entry["filename"],"version":entry["version"],
+                    "size":entry["size"],"sha256":entry["sha256"],
+                    "place_in":[str(d) for d in agent_download_dirs()]},404)
+            try:
+                size = f.stat().st_size; digest = agent_download_sha256(f)
+            except OSError:
+                return self.send_json({"ok":False,"error":
+                    "Hosted "+entry["filename"]+" could not be read on this "
+                    "server — check the file and its permissions."},500)
+            if digest != entry["sha256"] or size != entry["size"]:
+                return self.send_json({"ok":False,"error":
+                    "Hosted "+entry["filename"]+" does not match its "
+                    "published size/SHA256 — not serving it. Replace it "
+                    "with the correct agent "+entry["version"]+" installer."},500)
+            start, end, status = 0, size-1, 200
+            rng = self.headers.get("Range","").strip()
+            m = re.match(r"bytes=(\d*)-(\d*)$", rng)
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    start = int(m.group(1))
+                    if m.group(2): end = min(int(m.group(2)), size-1)
+                else:
+                    start = max(0, size-int(m.group(2)))
+                if start > end or start >= size:
+                    self.send_response(416)
+                    self.send_header("Content-Range",f"bytes */{size}")
+                    self.send_header("Content-Length","0"); self.end_headers(); return
+                status = 206
+            audit_log(cfg,"agent_download",
+                      {"kind":entry["kind"],"version":entry["version"],
+                       "filename":entry["filename"],
                        "username":self.session().get("username","")})
             save_config(cfg)
-            self.send_response(200)
-            self.send_header("Content-Type","application/zip")
+            self.send_response(status)
+            self.send_header("Content-Type",entry["content_type"])
             self.send_header("Content-Disposition",
-                'attachment; filename="'+AGENT_BUILDKIT["filename"]+'"')
-            self.send_header("Content-Length",str(len(body)))
+                'attachment; filename="'+entry["filename"]+'"')
+            self.send_header("Content-Length",str(end-start+1))
+            self.send_header("Accept-Ranges","bytes")
+            if status == 206:
+                self.send_header("Content-Range",f"bytes {start}-{end}/{size}")
             self.send_header("X-Checksum-SHA256",digest)
             self.send_header("Cache-Control","no-store")
-            self.end_headers(); self.wfile.write(body); return
+            self.end_headers()
+            try:
+                with open(f,"rb") as fh:
+                    fh.seek(start); left = end-start+1
+                    while left > 0:
+                        chunk = fh.read(min(1024*256, left))
+                        if not chunk: break
+                        self.wfile.write(chunk); left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            return
         if path == "/api/browse":
             if not can(self.session(),"admin"):
                 return self.send_json({"ok":False,"error":"Admin only."},403)

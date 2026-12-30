@@ -1,14 +1,26 @@
-# Bundled downloads
+# Hosted agent installers (EXE / MSI only)
 
-`KirraNVRAgent-BuildKit-0.3.7.zip.b64` is the Windows Desktop Agent
-BuildKit 0.3.7 zip, base64-encoded (the KirraSyncAU GitHub push path is
-UTF-8 only, so the binary zip itself cannot be committed from Muse).
-KirraNVR decodes it and verifies size + SHA256 before serving it from
-**Sources → 💻 Desktop Agents → ⬇️ Download Windows agent**; a real
-`KirraNVRAgent-BuildKit-0.3.7.zip` placed beside it is served instead.
+KirraNVR serves the Windows Desktop Agent from
+**Sources → 💻 Desktop Agents → ⬇️ Download Windows agent** as the ready
+**Setup EXE** or **MSI** only. The installers are large (~145–155 MB) and
+are **not in git** — an admin places them in a downloads folder on the
+KirraNVR server, and the app verifies size + SHA256 before serving
+(admin-only, Range/resume):
 
-- File: `KirraNVRAgent-BuildKit-0.3.7.zip`
-- Size: 63,692 bytes
-- SHA256: `ece52d5e67e0ebd98c6ef1c57e1edfab2461e1164470bb849142a257e1afe148`
+- `$KIRRANVR_DOWNLOADS_DIR`, else `<KirraNVR home>/downloads`
+  (native/LXC/Docker: `/opt/kirranvr/downloads`), else
+  `/srv/kirranvr/downloads`
 
-Decode by hand: `base64 -d KirraNVRAgent-BuildKit-0.3.7.zip.b64 > KirraNVRAgent-BuildKit-0.3.7.zip`
+| File | Version | Size | SHA256 |
+|---|---|---|---|
+| `KirraNVRAgent-Setup-0.3.7.exe` | 0.3.7 | 144,779,265 bytes | `8d24045473342fcdc6ebcdc8dd368ff7a347c2ed9a558c15652105ea27d323b9` |
+| `KirraNVRAgent-0.3.7.msi` | 0.3.7 | 155,279,360 bytes | `98fecf4d28fde3ab30ffe49617472aed33f436ce345e8166aac697c4d3ba1aef` |
+
+Until a file is placed, the download card and endpoint say plainly it is
+not hosted yet and where to place it. A file whose size/SHA256 does not
+match the table is never served.
+
+The old `KirraNVRAgent-BuildKit-0.3.7.zip.b64` in this folder is a
+developer build kit only — KirraNVR does not serve it (no BuildKit
+download from the app, for agent or server). Developers build the
+EXE/MSI from `agent/` in the repo.

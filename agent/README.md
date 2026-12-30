@@ -52,9 +52,14 @@ self-signed KirraNVR certificate needs the explicit
 `--insecure`/checkbox opt-in (with a warning) — prefer HTTPS with a
 real certificate or Tailscale.
 
-## Windows (EXE / MSI) — BuildKit, same as KirraBackup/KirraWatch
+## Windows (EXE / MSI)
 
-Rasel builds/uploads releases — no binaries auto-published. Unzip
+**Users:** download the ready Setup EXE / MSI from KirraNVR itself
+(Sources → 💻 Desktop Agents → ⬇️ Download Windows agent) — EXE/MSI
+only, no build kit download from the app.
+
+**Developers (building the EXE/MSI):** Rasel builds/uploads releases —
+no binaries auto-published. Unzip
 **`KirraNVRAgent-BuildKit-0.3.7.zip`** anywhere and double-click
 **`Build-All.cmd`**. Missing dependencies install automatically via
 **winget** (Python 3.12, Inno Setup 6, .NET SDK 8, WiX 5.0.2 pinned —

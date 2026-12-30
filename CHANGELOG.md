@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.3.15 — Windows agent download: EXE/MSI only (30 Dec 2026)
+- ⬇️ **Download Windows agent is now the ready Setup EXE / MSI only** (Rasel 30 Dec — agent and server downloads are EXE/MSI only, no build-kit download from the app; the kit stays in `agent/` in the repo for developers). Sources → 💻 Desktop Agents serves `KirraNVRAgent-Setup-0.3.7.exe` (144,779,265 bytes, SHA256 `8d24045473342fcdc6ebcdc8dd368ff7a347c2ed9a558c15652105ea27d323b9`) and `KirraNVRAgent-0.3.7.msi` (155,279,360 bytes, SHA256 `98fecf4d28fde3ab30ffe49617472aed33f436ce345e8166aac697c4d3ba1aef`) — admin-only `GET /api/agent/download/exe|msi`, size+SHA256 verified before serving, `X-Checksum-SHA256` header, Range/resume, audit-logged; the old kit download path and any other agent download are 404. The large installers are not in git: an admin places them in the server downloads folder (`$KIRRANVR_DOWNLOADS_DIR`, `<KirraNVR home>/downloads`, or `/srv/kirranvr/downloads`); until then the card and endpoint say plainly they are not hosted yet and where to place them. No Windows server download is offered (KirraNVR server is Linux/KirraNAS/Docker/LXC). Agent stays 0.3.7, no rebuild, token/camera/config preserved.
+
 ## 0.3.14 — System instant load (30 Dec 2026)
 - System tab renders instantly from cache, async refresh, Updating timestamp; /api/system 45s stale-while-revalidate, recording scan + rclone types cached, 2s subprocess timeouts, graphs in memory.
 
