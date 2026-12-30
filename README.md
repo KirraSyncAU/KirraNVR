@@ -112,6 +112,15 @@ LAN claiming admin on an existing install.
   zones, camera-VLAN wizard (phase 3). See
   [docs/DESIGN.md](docs/DESIGN.md).
 
+## Users & roles
+Settings → **👥 Users** (admin only): create own KirraNVR users with **admin** (everything),
+**operator** (watch/playback/PTZ/record/summary) or **viewer** (read-only) roles, disable/delete,
+reset passwords — every change audit-logged. Usernames are case-insensitive, passwords
+case-sensitive. Installed/accessed via **KirraNAS SSO/Gatekeeper**, the KirraNAS user applies
+automatically (identity, role and per-app ACL; ACL-deny is refused) and appears as
+**KirraNAS-managed** — manage that password/role/access in KirraNAS. Own users keep working
+when SSO is not used.
+
 ## Installation
 
 Same pattern as every Kirra app — pick how you run it, then the

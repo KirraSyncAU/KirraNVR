@@ -25,7 +25,7 @@ from urllib.parse import urlparse, parse_qs, quote, unquote
 ROOT = Path(os.environ.get("KIRRANVR_HOME", Path(__file__).resolve().parent))
 CONFIG_PATH = ROOT / "config.json"
 DEMO = False
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 BUILD = os.environ.get("KIRRANVR_BUILD", "")  # commit/build id if set by installer
 SESSIONS = {}
 RECORDERS = {}          # cam_id -> subprocess.Popen
@@ -1060,6 +1060,7 @@ def load_config():
     oidc.setdefault("client_id","kirranas-kirranvr")
     cfg["oidc"]=oidc
     if not isinstance(cfg.get("users"),dict): cfg["users"]={}
+    if not isinstance(cfg.get("sso_users"),dict): cfg["sso_users"]={}
     cfg.setdefault("setup_done",False)
     cfg.setdefault("cameras",[])
     if not isinstance(cfg.get("nvrs"),list): cfg["nvrs"]=[]
@@ -1094,11 +1095,133 @@ def hash_password(pw, salt=None):
 def check_password(pw, rec):
     try: return hmac.compare_digest(hash_password(pw,rec["salt"])["hash"],rec["hash"])
     except Exception: return False
+# ---------------------------------------------------------- user management
+# Rasel 30 Dec 2026: KirraNVR has its own user management (admin /
+# operator / viewer own-login users). When installed/accessed via
+# KirraNAS SSO/Gatekeeper/OIDC, the KirraNAS user applies automatically:
+# identity + role + per-app ACL (KirraNAS enforces ACL deny at OIDC
+# authorize before a code is issued; a deny claim is also honoured here).
+# SSO users are listed as KirraNAS-managed — password/role are changed in
+# KirraNAS, never locally. Own users keep working when SSO is not used.
+# Usernames case-insensitive (canonical lower-case), passwords
+# case-sensitive — same rule as KirraNAS.
+ROLES=("admin","operator","viewer")
+_ROLE_RANK={"viewer":1,"operator":2,"admin":3}
+def canonical_username(u):
+    return (u or "").strip().lower()
+def normalise_role(r):
+    r=(r or "").strip().lower()
+    return {"user":"viewer"}.get(r,r if r in ROLES else "viewer")
+def session_role(session):
+    return normalise_role((session or {}).get("role","viewer"))
+def can(session, level):
+    return _ROLE_RANK[session_role(session)]>=_ROLE_RANK[level]
+def _find_own_user(cfg, username):
+    """(canonical_key, record) case-insensitively, or (None,None)."""
+    want=canonical_username(username)
+    for k,v in (cfg.get("users") or {}).items():
+        if canonical_username(k)==want: return k,v
+    return None,None
 def own_user_auth(cfg, username, password):
-    rec=(cfg.get("users") or {}).get(username)
-    if rec and check_password(password,rec):
-        return rec.get("role","admin")
+    _k,rec=_find_own_user(cfg,username)
+    if rec and not rec.get("disabled") and check_password(password,rec):
+        return normalise_role(rec.get("role","admin"))
     return None
+def sso_role_from_claims(info):
+    """KirraNAS OIDC userinfo -> KirraNVR role, or None if ACL-denied."""
+    for k in ("kirranas_app_acl","app_acl","app_access","kirranas_acl"):
+        if str(info.get(k) or "").strip().lower() in ("deny","denied","block","blocked"):
+            return None
+    groups=[str(g).lower() for g in (info.get("groups") or [])]
+    role=str(info.get("role") or "").lower()
+    if "admin" in groups or "admins" in groups or role=="admin": return "admin"
+    if "operator" in groups or "operators" in groups or role=="operator": return "operator"
+    return "viewer"
+def record_sso_user(cfg, username, role, groups=None):
+    key=canonical_username(username)
+    cfg.setdefault("sso_users",{})[key]={
+        "username":key,"role":normalise_role(role),"source":"kirranas",
+        "groups":sorted({str(g) for g in (groups or [])}),
+        "last_seen":time.strftime("%Y-%m-%d %H:%M:%S")}
+    return cfg["sso_users"][key]
+def public_users(cfg):
+    own=[{"username":canonical_username(k),"display_name":v.get("display_name",""),
+          "role":normalise_role(v.get("role","admin")),
+          "disabled":bool(v.get("disabled")),"source":"kirranvr",
+          "managed_by":"KirraNVR","editable":True}
+         for k,v in sorted((cfg.get("users") or {}).items())]
+    sso=[{"username":canonical_username(k),"display_name":v.get("display_name",""),
+          "role":normalise_role(v.get("role","viewer")),"disabled":False,
+          "source":"kirranas","managed_by":"KirraNAS","editable":False,
+          "groups":v.get("groups",[]),"last_seen":v.get("last_seen","")}
+         for k,v in sorted((cfg.get("sso_users") or {}).items())
+         if canonical_username(k) not in {u["username"] for u in own}]
+    return own+sso
+def _admin_count(cfg, exclude=""):
+    return sum(1 for k,v in (cfg.get("users") or {}).items()
+               if normalise_role(v.get("role","admin"))=="admin"
+               and not v.get("disabled") and canonical_username(k)!=exclude)
+def user_action(data, session=None):
+    """Admin-only user management. SSO users are KirraNAS-managed."""
+    if not can(session,"admin"):
+        return {"ok":False,"error":"Admin only — user management needs an admin account."}
+    cfg=load_config(); act=(data.get("action") or "").strip()
+    actor=canonical_username((session or {}).get("username",""))
+    if act=="list":
+        return {"ok":True,"users":public_users(cfg)}
+    username=canonical_username(data.get("username"))
+    if not re.fullmatch(r"[a-z0-9._-]{2,32}",username or ""):
+        return {"ok":False,"error":"Username: 2-32 letters, numbers, . _ or -"}
+    key,rec=_find_own_user(cfg,username)
+    is_sso=username in {canonical_username(k) for k in (cfg.get("sso_users") or {})}
+    if act=="create":
+        if rec or is_sso:
+            return {"ok":False,"error":"That username already exists (usernames are case-insensitive)."}
+        pw=data.get("password") or ""
+        if len(pw)<8: return {"ok":False,"error":"Password must be at least 8 characters."}
+        role=normalise_role(data.get("role"))
+        cfg.setdefault("users",{})[username]={**hash_password(pw),"role":role,
+            "display_name":(data.get("display_name") or "")[:60],"disabled":False,
+            "created":time.strftime("%Y-%m-%d %H:%M:%S")}
+        audit_log(cfg,"user_create",{"username":username,"role":role,"by":actor})
+        save_config(cfg)
+        return {"ok":True,"message":f"User {username} created ({role}).","users":public_users(cfg)}
+    if not rec:
+        if is_sso:
+            return {"ok":False,"error":f"{username} is a KirraNAS user — change password, role or access in KirraNAS (per-app ACL), not in KirraNVR."}
+        return {"ok":False,"error":"User not found."}
+    if act=="update":
+        role=normalise_role(data.get("role") or rec.get("role"))
+        disabled=bool(data.get("disabled")) if "disabled" in data else bool(rec.get("disabled"))
+        if username==actor and (disabled or role!="admin"):
+            return {"ok":False,"error":"You cannot disable or demote your own admin account."}
+        if normalise_role(rec.get("role"))=="admin" and (disabled or role!="admin") \
+                and _admin_count(cfg,exclude=username)==0:
+            return {"ok":False,"error":"Last admin — create another admin first."}
+        rec["role"]=role; rec["disabled"]=disabled
+        if "display_name" in data: rec["display_name"]=(data.get("display_name") or "")[:60]
+        cfg["users"][key]=rec
+        audit_log(cfg,"user_update",{"username":username,"role":role,
+                                     "disabled":disabled,"by":actor})
+        save_config(cfg)
+        return {"ok":True,"message":f"User {username} updated.","users":public_users(cfg)}
+    if act=="reset_password":
+        pw=data.get("password") or ""
+        if len(pw)<8: return {"ok":False,"error":"Password must be at least 8 characters."}
+        rec.update(hash_password(pw)); cfg["users"][key]=rec
+        audit_log(cfg,"user_password_reset",{"username":username,"by":actor})
+        save_config(cfg)
+        return {"ok":True,"message":f"Password reset for {username}.","users":public_users(cfg)}
+    if act=="delete":
+        if username==actor:
+            return {"ok":False,"error":"You cannot delete your own account."}
+        if normalise_role(rec.get("role"))=="admin" and _admin_count(cfg,exclude=username)==0:
+            return {"ok":False,"error":"Last admin — create another admin first."}
+        del cfg["users"][key]
+        audit_log(cfg,"user_delete",{"username":username,"by":actor})
+        save_config(cfg)
+        return {"ok":True,"message":f"User {username} deleted.","users":public_users(cfg)}
+    return {"ok":False,"error":"Unknown user action."}
 def setup_state(cfg):
     """{needs_setup, fresh, sso} — needs_setup until an own admin exists
     or setup was completed/skipped via KirraNAS SSO or Linux sign-in."""
@@ -1108,16 +1231,19 @@ def setup_state(cfg):
             "fresh": fresh,
             "sso": bool((cfg.get("oidc") or {}).get("issuer"))}
 def create_own_admin(cfg, username, password, confirm):
-    username=(username or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9._-]{2,32}",username):
+    username=canonical_username(username)
+    if not re.fullmatch(r"[a-z0-9._-]{2,32}",username):
         return {"ok":False,"error":"Username: 2-32 letters, numbers, . _ or -"}
     if len(password or "")<8:
         return {"ok":False,"error":"Password must be at least 8 characters."}
     if password!=confirm:
         return {"ok":False,"error":"Passwords do not match — type the same password twice."}
-    if username in (cfg.get("users") or {}):
+    if _find_own_user(cfg,username)[1] or username in {
+            canonical_username(k) for k in (cfg.get("sso_users") or {})}:
         return {"ok":False,"error":"That username already exists — sign in instead."}
-    cfg.setdefault("users",{})[username]={**hash_password(password),"role":"admin"}
+    cfg.setdefault("users",{})[username]={**hash_password(password),"role":"admin",
+        "disabled":False,"created":time.strftime("%Y-%m-%d %H:%M:%S")}
+    audit_log(cfg,"user_create",{"username":username,"role":"admin","by":"setup"})
     cfg["setup_done"]=True
     save_config(cfg)
     return {"ok":True,"username":username}
@@ -1510,7 +1636,7 @@ def verify_admin_reveal(cfg,session,password):
     if DEMO and not users: return password=="demo"
     if users:
         uname=(session or {}).get("username","")
-        if uname in users: return bool(own_user_auth(cfg,uname,password))
+        if _find_own_user(cfg,uname)[1]: return bool(own_user_auth(cfg,uname,password))
         return any(own_user_auth(cfg,u,password) for u in users)
     if session and session.get("source")=="kirranas-oidc":
         return (session.get("role")=="admin"
@@ -2527,7 +2653,7 @@ input,select{background:#241a45;color:#fff;border:1px solid #4a3a7d;border-radiu
 .badge.off{background:#5a2030}.badge.live{background:#1e4d33}.badge.pause{background:#5a4a1e}
 .tokenOnce{word-break:break-all;background:#120b26;border:1px dashed #e8b64c;border-radius:10px;padding:10px;font-family:monospace}
 </style></head><body>
-<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.0</button><span class=tag>Auto-discover · one-click add · no subscription</span>
+<header><b>📹 KirraNVR</b><button class=ghost id=verChip style="padding:4px 10px;font-size:12px" title="Help → About" onclick="openHelp('about')">KirraNVR 0.3.1</button><span class=tag>Auto-discover · one-click add · no subscription</span>
 <nav class=tabs id=tabs>
 <button data-tab=live class=on>▶ Live</button><button data-tab=add>➕ Add camera</button>
 <button data-tab=nvrs>🗄️ Other NVRs</button>
@@ -2631,6 +2757,7 @@ records — it is stored privately on this NAS and shown masked.</p>
 
 <section class=tabpane id=pane-settings>
 <nav class=tabs id=setTabs><button data-stab=rec class=on>Recording</button>
+<button data-stab=users>👥 Users</button>
 <button data-stab=agent>💻 Desktop Agent</button>
 <button data-stab=alertcfg>Alerts</button></nav>
 <div class=card id=stab-rec><h3>Recording & storage</h3>
@@ -2643,6 +2770,21 @@ records — it is stored privately on this NAS and shown masked.</p>
 <button class=ghost onclick=saveSettings(true)>Apply keep-days to all cameras</button></div>
 <p class=muted>Each camera below has its own <b>Keep days</b>, which overrides the default above — moving the slider alone does not change existing cameras. Per-camera <b>Quality</b> (Original / H.265 / Web 720p) is on each camera card; the same settings in the KirraNAS KirraNVR module sync here automatically.</p>
 <div id=camSettings></div></div>
+<div class=card id=stab-users style=display:none><h3>👥 Users &amp; roles</h3>
+<p class=muted><b>Admin</b> manages cameras, settings, tokens and users. <b>Operator</b> can watch,
+play back, PTZ, start/stop recording and make summaries. <b>Viewer</b> is read-only (live + playback).
+Usernames are case-insensitive, passwords case-sensitive. People who sign in with <b>KirraNAS SSO</b>
+appear as <b>KirraNAS-managed</b> — their KirraNAS identity, role and per-app ACL apply automatically;
+change their password/role/access in KirraNAS, not here. Own KirraNVR users below keep working when
+SSO is not used.</p>
+<div id=userList class=muted>Loading…</div>
+<h4>Add KirraNVR user</h4>
+<div class=row><input id=nuName placeholder="Username" size=16>
+<input id=nuDisplay placeholder="Display name (optional)" size=20>
+<select id=nuRole><option value=viewer>Viewer (read-only)</option>
+<option value=operator>Operator</option><option value=admin>Admin</option></select>
+<input id=nuPass type=password placeholder="Password (8+ chars)" size=20>
+<button onclick=createUser()>➕ Create user</button></div></div>
 <div class=card id=stab-agent style=display:none><span id=desktop-agent></span><h3>💻 Desktop Agent — your computer's webcam in KirraNVR</h3>
 <p class=muted>KirraNVR's own integration: install the small <b>KirraNVR Desktop Agent</b> on a
 Windows/Mac/Linux computer and its webcam (or any connected camera) becomes a KirraNVR camera —
@@ -2720,7 +2862,7 @@ instead, or revoke the old token first for a replacement PC.
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
 <div class=row><span style="font-size:44px">📹</span><div>
-<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.0</span></h3>
+<h3 style="margin:0">KirraNVR <span id=aboutVer>0.3.1</span></h3>
 <p class=muted style="margin:2px 0">Auto-discover cameras, one-click add, record to your NAS.
 Open source · No limitations · No subscription.</p>
 <p class=muted style="margin:2px 0" id=aboutBuild></p></div></div>
@@ -2732,7 +2874,7 @@ GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noop
 Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU</a><br>
 <a href="https://github.com/KirraSyncAU/KirraNVR/releases" target=_blank rel=noopener style=color:#e8b64c>Releases / check for updates</a> ·
 <a href="https://github.com/KirraSyncAU/KirraNVR/issues" target=_blank rel=noopener style=color:#e8b64c>Report an issue</a></p>
-<p><b>What's new in 0.3.0</b></p>
+<p><b>What's new in 0.3.1</b></p>
 <ul class=muted>
 <li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
 <li>💻 Desktop Agent — your webcam in KirraNVR (pair/collect token, loopback browser config, tray, pause privacy; Windows BuildKit EXE+MSI)</li>
@@ -2746,7 +2888,7 @@ VLAN with no internet where possible.</p>
 <span class=muted>Version, OS/browser only — no tokens, passwords or camera credentials.</span></div>
 </div></section>
 </main>
-<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.0</span> · KirraSyncAU</button></footer><script>
+<footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.1</span> · KirraSyncAU</button></footer><script>
 const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -2796,9 +2938,9 @@ document.querySelectorAll('#tabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-'+b.dataset.tab));});
 document.querySelectorAll('#setTabs button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x==b));
- ['rec','agent','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
+ ['rec','users','agent','alertcfg'].forEach(t=>$('#stab-'+t).style.display=t==b.dataset.stab?'block':'none');});
 /* Help -> About is the Kirra standard (no separate About tab). */
-let appVersion='0.3.0',appBuild='';
+let appVersion='0.3.1',appBuild='';
 function openHelp(which){which=which||'start';
  document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='help'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-help'));
@@ -2808,7 +2950,7 @@ document.querySelectorAll('#helpTabs button').forEach(b=>b.onclick=()=>openHelp(
 function openAgentPanel(){document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='settings'));
  document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-settings'));
  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x.dataset.stab=='agent'));
- ['rec','agent','alertcfg'].forEach(x=>$('#stab-'+x).style.display=x=='agent'?'block':'none');
+ ['rec','users','agent','alertcfg'].forEach(x=>$('#stab-'+x).style.display=x=='agent'?'block':'none');
  const el=document.getElementById('desktop-agent');if(el)el.scrollIntoView();}
 if(location.hash=='#desktop-agent'||location.hash=='#settings-agent')setTimeout(openAgentPanel,300);
 async function copySysInfo(){
@@ -2928,7 +3070,20 @@ function renderLive(){
   el.ondragover=e=>{e.preventDefault();const drag=document.querySelector('.cam.drag');
    if(drag&&drag!=el)el.parentNode.insertBefore(drag,el);};});
 }
-async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
+let myRole='viewer';
+function renderUsers(users){const el=$('#userList');if(!el)return;
+ if(myRole!='admin'){el.innerHTML='<p class=muted>User management is admin-only. You are signed in as '+esc(myRole)+'.</p>';return;}
+ el.innerHTML='<table style="width:100%"><tr><th align=left>Username</th><th align=left>Role</th><th align=left>Source</th><th align=left>Status</th><th></th></tr>'+
+ (users||[]).map(u=>'<tr><td><b>'+esc(u.username)+'</b>'+(u.display_name?' ('+esc(u.display_name)+')':'')+'</td><td>'+esc(u.role)+'</td><td>'+esc(u.managed_by)+(u.last_seen?' · last seen '+esc(u.last_seen):'')+'</td><td>'+(u.disabled?'⛔ Disabled':'✅ Active')+'</td><td>'+
+ (u.editable?'<select id="ur-'+esc(u.username)+'">'+['viewer','operator','admin'].map(r=>'<option value='+r+(r==u.role?' selected':'')+'>'+r+'</option>').join('')+'</select> <button class=ghost onclick="updateUser(\''+esc(u.username)+'\')">Save role</button> <button class=ghost onclick="toggleUser(\''+esc(u.username)+'\','+(!u.disabled)+')">'+(u.disabled?'Enable':'Disable')+'</button> <button class=ghost onclick="resetUserPass(\''+esc(u.username)+'\')">Reset password</button> <button class=ghost onclick="deleteUser(\''+esc(u.username)+'\')">Delete</button>'
+ :'<span class=muted>Managed in KirraNAS</span>')+'</td></tr>').join('')+'</table>';}
+async function userAct(body){const r=await api('/api/users',body);notify(r);if(r.users)renderUsers(r.users);return r;}
+async function createUser(){const r=await userAct({action:'create',username:$('#nuName').value,display_name:$('#nuDisplay').value,role:$('#nuRole').value,password:$('#nuPass').value});if(r.ok){$('#nuName').value='';$('#nuDisplay').value='';$('#nuPass').value='';}}
+async function updateUser(u){await userAct({action:'update',username:u,role:$('#ur-'+u).value});}
+async function toggleUser(u,dis){await userAct({action:'update',username:u,disabled:dis});}
+async function resetUserPass(u){const pw=await promptDlg('New password for '+u+' (8+ characters)','');if(pw)await userAct({action:'reset_password',username:u,password:pw});}
+async function deleteUser(u){if(await confirmDlg('Delete KirraNVR user '+u+'? Recordings and cameras are not affected.'))await userAct({action:'delete',username:u});}
+async function load(){const s=await api('/api/state');myRole=s.role||'viewer';renderUsers(s.users||[]);cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
  brands=s.brands||[];agentTokens=s.agent_tokens||[];agentPanel=s.agent_panel||{};renderAgentPanel();renderAgentTokens();
  $('#who').textContent=s.user||'';renderNvrs();
  appVersion=s.version||appVersion;appBuild=s.build||'';
@@ -3524,8 +3679,16 @@ class Handler(BaseHTTPRequestHandler):
                 info = oidc_exchange(cfg, code, public_base(self.headers)+"/oidc/callback")
             except Exception:
                 return self.send_html(login_page("KirraNAS sign-in failed — check issuer/CA."),401)
-            user = info.get("preferred_username") or info.get("sub") or "kirranas-user"
-            role = "admin" if "admin" in (info.get("groups") or []) else "user"
+            user = canonical_username(info.get("preferred_username") or info.get("sub") or "kirranas-user")
+            role = sso_role_from_claims(info)
+            if role is None:
+                return self.send_html(login_page(
+                    "Your KirraNAS account is not allowed to use KirraNVR "
+                    "(per-app ACL). Ask your KirraNAS admin to allow it."),403)
+            cfg_all=load_config()
+            record_sso_user(cfg_all,user,role,info.get("groups") or [])
+            audit_log(cfg_all,"sso_login",{"username":user,"role":role})
+            save_config(cfg_all)
             token = secrets.token_urlsafe(32)
             SESSIONS[token] = {"username":user,"role":role,"source":"kirranas-oidc"}
             mark_setup_done(load_config())  # SSO chosen: wizard skipped
@@ -3539,17 +3702,23 @@ class Handler(BaseHTTPRequestHandler):
         cfg = load_config()
         if path == "/": return self.send_html(PAGE)
         if path == "/api/state":
+            _admin=can(self.session(),"admin")
             return self.send_json({"user":self.session().get("username"),
+                "role":session_role(self.session()),
+                "source":self.session().get("source",""),
+                "users":public_users(cfg) if _admin else [],
                 "cameras":[public_camera(c) for c in cfg["cameras"]],
                 "storage_path":cfg["storage_path"],"retention_days":cfg["retention_days"],
                 "setup":setup_state(cfg),"alerts":cfg["alerts"],"alerts_log":alerts_list(cfg),"layout":cfg.get("layout",{"order":[],"cols":2,"rows":0}),"brands":[p["brand"] for p in PROFILES],
                 "nvrs":[public_nvr(d,cfg) for d in cfg.get("nvrs",[])],
                 "nvr_brands":[{"id":p["id"],"brand":p["brand"],"note":p["note"]} for p in NVR_PROFILES],
-                "agent_tokens":[public_agent_token(r,cfg) for r in cfg.get("agent_tokens",[])],
-                "agent_panel":agent_panel_info(cfg,public_base(self.headers),self.session()),
-                "audit":(cfg.get("audit") or [])[-30:],
+                "agent_tokens":[public_agent_token(r,cfg) for r in cfg.get("agent_tokens",[])] if _admin else [],
+                "agent_panel":agent_panel_info(cfg,public_base(self.headers),self.session()) if _admin else {},
+                "audit":(cfg.get("audit") or [])[-30:] if _admin else [],
                 "version":VERSION,"build":BUILD,"demo":DEMO})
         if path == "/api/browse":
+            if not can(self.session(),"admin"):
+                return self.send_json({"ok":False,"error":"Admin only."},403)
             q=parse_qs(urlparse(self.path).query)
             return self.send_json(browse_dirs(q.get("path",[""])[0]))
         if path == "/api/recordings":
@@ -3732,11 +3901,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length","0"); self.end_headers(); return
         if path == "/login":
             form = {k:v[0] for k,v in parse_qs(raw.decode()).items()}
-            user, pw = form.get("username",""), form.get("password","")
+            user, pw = canonical_username(form.get("username","")), form.get("password","")
             cfg = load_config()
             role = own_user_auth(cfg,user,pw)
             ok = (DEMO and user=="demo" and pw=="demo") or bool(role) or \
-                 (not DEMO and user not in (cfg.get("users") or {})
+                 (not DEMO and not _find_own_user(cfg,user)[1]
                   and pam_auth(user,pw))
             if not ok:
                 return self.send_html(login_page("Login failed — check username/password."),401)
@@ -3750,6 +3919,16 @@ class Handler(BaseHTTPRequestHandler):
         if not self.session(): return self.send_json({"error":"login required"},401)
         try: data = json.loads(raw or b"{}")
         except Exception: data = {k:v[0] for k,v in parse_qs(raw.decode()).items()}
+        _need={ "/api/users":"admin","/api/discover":"admin","/api/test":"admin",
+            "/api/cameras":"admin","/api/agent-tokens":"admin","/api/nvrs":"admin",
+            "/api/cameras/refresh":"operator","/api/layout":"operator",
+            "/api/ptz":"operator","/api/summary":"operator",
+            "/api/record":"operator"}.get(path)
+        if _need and not can(self.session(),_need):
+            return self.send_json({"ok":False,"error":
+                f"{_need.capitalize()} role required — you are signed in as "
+                f"{session_role(self.session())} (viewer is read-only)."},403)
+        if path == "/api/users": return self.send_json(user_action(data,self.session()))
         if path == "/api/discover":
             return self.send_json(discover(data.get("cidr") or None))
         if path == "/api/test":

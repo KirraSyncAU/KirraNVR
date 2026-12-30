@@ -882,8 +882,8 @@ class DesktopAgentServerTests(unittest.TestCase):
         for token in ("Desktop Agent","createAgentToken","revokeAgentToken",
                       "Show existing","agentTokenList","KirraNAS does not mint"):
             self.assertIn(token,app.PAGE)
-    def test_version_030(self):
-        self.assertEqual(app.VERSION,"0.3.0")
+    def test_version_031(self):
+        self.assertEqual(app.VERSION,"0.3.1")
 
 class DesktopAgentClientTests(unittest.TestCase):
     @classmethod
@@ -1061,12 +1061,12 @@ class HelpAboutTests(unittest.TestCase):
         page = app.PAGE
         for needle in ("data-tab=help", "❓ Help", "Getting started",
                        "User guide", "Troubleshooting", "⭐ About",
-                       "openHelp('about')", "KirraNVR 0.3.0",
+                       "openHelp('about')", "KirraNVR 0.3.1",
                        "Rasel Mahmud", "Ashi", "Arizrah",
                        "github.com/KirraSyncAU/KirraNVR",
                        "github.com/KirraSyncAU\"",
                        "KirraNVR/releases", "KirraNVR/issues",
-                       "What's new in 0.3.0", "MIT licence",
+                       "What's new in 0.3.1", "MIT licence",
                        "KirraSyncAU@gmail.com", "Copy system info",
                        "copySysInfo", "navigator.userAgent"):
             self.assertIn(needle, page)
@@ -1442,3 +1442,79 @@ class PageJavaScriptSyntaxTests(unittest.TestCase):
             f.write("\n".join(scripts)); path=f.name
         r=subprocess.run([node,"--check",path],capture_output=True,text=True)
         self.assertEqual(r.returncode,0,r.stderr)
+
+class UserManagementTests(unittest.TestCase):
+    """Rasel 30 Dec 2026: KirraNVR user management; KirraNAS SSO user
+    (identity/role/per-app ACL) applies automatically when accessed
+    via KirraNAS, own users still work without SSO."""
+    def setUp(self):
+        app.DEMO=True
+        app._DEMO_CFG={"cameras":[],"users":{},"sso_users":{},"setup_done":True,
+            "storage_path":"/tmp/nvr","retention_days":14,"alerts":{},"oidc":{},"audit":[]}
+        self.admin={"username":"Rasel","role":"admin","source":"kirranvr"}
+    def test_create_roles_case_insensitive_password_case_sensitive(self):
+        r=app.user_action({"action":"create","username":"Family","role":"viewer",
+                           "password":"PassWord1"},self.admin)
+        self.assertTrue(r["ok"],r)
+        cfg=app.load_config()
+        self.assertEqual(app.own_user_auth(cfg,"FAMILY","PassWord1"),"viewer")
+        self.assertIsNone(app.own_user_auth(cfg,"family","password1"))
+        dup=app.user_action({"action":"create","username":"FAMILY","role":"admin",
+                             "password":"PassWord1"},self.admin)
+        self.assertFalse(dup["ok"])
+    def test_non_admin_cannot_manage_users(self):
+        for role in ("viewer","operator","user"):
+            r=app.user_action({"action":"list"},{"username":"x","role":role})
+            self.assertFalse(r["ok"],role)
+    def test_update_disable_reset_delete_and_audit(self):
+        app.user_action({"action":"create","username":"op1","role":"operator",
+                         "password":"PassWord1"},self.admin)
+        r=app.user_action({"action":"update","username":"OP1","role":"viewer"},self.admin)
+        self.assertTrue(r["ok"],r)
+        app.user_action({"action":"update","username":"op1","disabled":True},self.admin)
+        self.assertIsNone(app.own_user_auth(app.load_config(),"op1","PassWord1"))
+        app.user_action({"action":"update","username":"op1","disabled":False},self.admin)
+        app.user_action({"action":"reset_password","username":"op1",
+                         "password":"NewPass99"},self.admin)
+        self.assertEqual(app.own_user_auth(app.load_config(),"op1","NewPass99"),"viewer")
+        self.assertTrue(app.user_action({"action":"delete","username":"op1"},self.admin)["ok"])
+        actions=[a["action"] for a in app.load_config()["audit"]]
+        for a in ("user_create","user_update","user_password_reset","user_delete"):
+            self.assertIn(a,actions)
+    def test_last_admin_and_self_protection(self):
+        app.user_action({"action":"create","username":"rasel","role":"admin",
+                         "password":"PassWord1"},self.admin)
+        self.assertFalse(app.user_action(
+            {"action":"delete","username":"rasel"},self.admin)["ok"])
+        self.assertFalse(app.user_action(
+            {"action":"update","username":"rasel","role":"viewer"},self.admin)["ok"])
+        other={"username":"boss","role":"admin"}
+        self.assertFalse(app.user_action(
+            {"action":"delete","username":"rasel"},other)["ok"])  # last admin
+    def test_sso_role_mapping_and_acl_deny(self):
+        self.assertEqual(app.sso_role_from_claims({"groups":["admin"]}),"admin")
+        self.assertEqual(app.sso_role_from_claims({"groups":["users"]}),"viewer")
+        self.assertEqual(app.sso_role_from_claims({"groups":["operator"]}),"operator")
+        self.assertIsNone(app.sso_role_from_claims(
+            {"groups":["admin"],"kirranas_app_acl":"deny"}))
+    def test_sso_user_listed_kirranas_managed_not_editable(self):
+        cfg=app.load_config()
+        app.record_sso_user(cfg,"Azmery","viewer",["users"]); app.save_config(cfg)
+        users=app.public_users(app.load_config())
+        sso=[u for u in users if u["username"]=="azmery"][0]
+        self.assertEqual(sso["managed_by"],"KirraNAS"); self.assertFalse(sso["editable"])
+        for act in ("update","delete","reset_password"):
+            r=app.user_action({"action":act,"username":"azmery","role":"admin",
+                               "password":"PassWord1"},self.admin)
+            self.assertFalse(r["ok"],act); self.assertIn("KirraNAS",r["error"])
+    def test_role_ranks_viewer_read_only(self):
+        self.assertTrue(app.can({"role":"viewer"},"viewer"))
+        self.assertFalse(app.can({"role":"viewer"},"operator"))
+        self.assertFalse(app.can({"role":"user"},"admin"))  # legacy user=viewer
+        self.assertTrue(app.can({"role":"operator"},"operator"))
+        self.assertFalse(app.can({"role":"operator"},"admin"))
+        self.assertTrue(app.can({"role":"admin"},"admin"))
+    def test_users_ui_present(self):
+        for tok in ("👥 Users","stab-users","KirraNAS-managed","createUser",
+                    "Viewer (read-only)","/api/users"):
+            self.assertIn(tok,app.PAGE)

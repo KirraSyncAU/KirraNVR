@@ -1,4 +1,6 @@
 # Changelog
+## 0.3.1 — user management + KirraNAS SSO user applies (30 Dec 2026)
+Settings → 👥 Users (admin only): create/edit role/disable/delete own KirraNVR users, password reset, audit trail; roles **admin** (cameras/settings/tokens/users), **operator** (watch/playback/PTZ/record/summary), **viewer** (read-only, enforced server-side). Usernames case-insensitive, passwords case-sensitive; last-admin and self-delete/demote protected. When installed/accessed via KirraNAS SSO/Gatekeeper/OIDC the KirraNAS user applies automatically — identity, role (KirraNAS admin→admin, operator group→operator, otherwise viewer) and per-app ACL (KirraNAS enforces deny at authorize; a deny claim is also honoured here with a plain 403). SSO users are listed as **KirraNAS-managed** (password/role/access changed in KirraNAS, not locally); own users keep working when SSO is not used. Non-admin sessions no longer receive agent tokens/audit/user list in /api/state.
 ## 0.3.0 — docs standard + page JS fix (30 Dec 2026)
 - Fixed unescaped apostrophe that broke every page tab handler; regression test parses page JS.
 - README: icon-96 header (no big logo), 10 real demo screenshots, standard Installation table (KirraNAS/native/Docker/LXC/Windows EXE+MSI, wizard, token, update/uninstall).
