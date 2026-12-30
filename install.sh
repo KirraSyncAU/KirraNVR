@@ -9,7 +9,7 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 [ "$(id -u)" = 0 ] || { echo "Run with sudo"; exit 1; }
 if command -v apt-get >/dev/null; then
-  apt-get update -qq && apt-get install -y -qq python3 ffmpeg avahi-utils libpam0g >/dev/null
+  apt-get update -qq && apt-get install -y -qq python3 ffmpeg avahi-utils libpam0g rclone || apt-get install -y -qq python3 ffmpeg avahi-utils libpam0g >/dev/null
 elif command -v dnf >/dev/null; then
   dnf install -y -q python3 ffmpeg avahi-tools pam || dnf install -y -q python3 ffmpeg pam
 elif command -v pacman >/dev/null; then
@@ -41,6 +41,6 @@ Restart=on-failure
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl daemon-reload && systemctl enable --now kirranvr
+systemctl daemon-reload && systemctl enable kirranvr && systemctl restart kirranvr
 IP=$(hostname -I | awk '{print $1}')
 echo "KirraNVR installed: http://${IP}:8770/  (login with your Linux account)"
