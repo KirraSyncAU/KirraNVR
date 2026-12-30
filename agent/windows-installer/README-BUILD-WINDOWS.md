@@ -56,10 +56,10 @@ a UAC prompt to install itself.
    (writable, never Program Files). Upgrading **keeps your existing
    server + token + confirmed camera** — no need to paste again.
    Fresh install asks for KirraNVR address + token (KirraNVR →
-   Settings → Desktop Agent → Create token, shown once), or leave
+   Settings → Desktop Agent → Pair new desktop (collect token) or Create token / Show existing), or leave
    blank and configure after install.
 2. **Post-install ticks (checked by default):** Configure now +
-   "Start KirraNVR Agent tray icon". In Configure, Detect cameras,
+   "Start KirraNVR Agent tray icon". In Configure (browser page), collect/paste token, Detect cameras,
    pick your webcam and **confirm** — nothing streams before that.
 3. **SmartScreen:** the build is unsigned, so Windows may warn
    "Windows protected your PC". For this trusted build you just made:
@@ -91,5 +91,5 @@ a UAC prompt to install itself.
 - **Python Store stub:** the script rejects `WindowsApps\python.exe` and
   installs real Python 3.12 via winget.
 - **No camera detected after install:** check the webcam isn't in use
-  by another app, then tray → Configure / Detect cameras, or run
+  by another app, then tray → Configure (browser page http://127.0.0.1:8771/), or run
   `KirraNVRAgent.exe --list` from a terminal.

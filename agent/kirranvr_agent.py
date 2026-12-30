@@ -346,6 +346,25 @@ class KirraClient:
                          "name": cfg.get("name") or device["name"],
                          "location": cfg.get("location", ""),
                          "record": bool(cfg.get("record", True))}]})
+    def pair(self, code, label=""):
+        # Collect token: no Authorization token yet; pairing code is
+        # the credential (one-time, 10 min, hashed server-side).
+        url = self.server + "/api/agent/pair"
+        data = json.dumps({"code": code, "label": label,
+                           "hostname": socket.gethostname(),
+                           "os": f"{platform.system()} {platform.release()}",
+                           "agent_version": AGENT_VERSION}).encode()
+        req = urllib.request.Request(url, data=data, method="POST")
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=15,
+                                        context=self._context()) as resp:
+                return resp.status, json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read() or b"{}")
+            except Exception:
+                return e.code, {"ok": False, "error": f"HTTP {e.code}"}
     def heartbeat(self, cfg):
         return self._request("/api/agent/heartbeat", {
             "agent_id": cfg["agent_id"], "hostname": socket.gethostname(),
@@ -527,6 +546,468 @@ class AgentRunner:
             self._stop.wait(backoff)
             backoff = min(60, backoff * 2)
 
+# ------------------------------------------------- loopback web config UI
+# Like the KirraBackup app (Rasel 30 Dec): Configure opens a local web
+# page in the browser for easy setup. Loopback ONLY (127.0.0.1:8771,
+# never 0.0.0.0), one-time local code in the opened URL exchanged for
+# an HttpOnly SameSite cookie, CSRF token on every POST, Host header
+# must be loopback, token never rendered back (masked, replace-only).
+import html as _html
+import secrets as _secrets
+import webbrowser as _webbrowser
+from collections import deque as _deque
+from http.server import BaseHTTPRequestHandler as _BHRH
+from http.server import ThreadingHTTPServer as _THS
+from urllib.parse import parse_qs as _parse_qs, urlparse as _urlparse
+
+LOOPBACK_HOST = "127.0.0.1"
+LOOPBACK_PORT = 8771
+LOCAL_CODE_NAME = "kirranvr-agent-local-code.txt"
+
+def loopback_url(code=""):
+    u = f"http://{LOOPBACK_HOST}:{LOOPBACK_PORT}/"
+    return u + (f"?code={code}" if code else "")
+
+def _local_code_path(config_path=None):
+    return data_dir_for(config_path) / LOCAL_CODE_NAME
+
+def _write_local_code(code, config_path=None):
+    p = _local_code_path(config_path)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code)
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+    return p
+
+def _read_local_code(config_path=None):
+    try:
+        return _local_code_path(config_path).read_text().strip()
+    except OSError:
+        return ""
+
+class AgentWebUI:
+    """State + actions for the loopback config page. One process owns
+    the runner; tray/task Configure just opens this page."""
+    def __init__(self, config_path=None):
+        self.config_path = resolve_config_path(config_path)
+        self.cfg = load_agent_config(self.config_path)
+        self.runner = None
+        self.devices = []
+        self.log = _deque(maxlen=80)
+        self.local_code = _secrets.token_urlsafe(24)
+        self.sessions = {}   # sid -> csrf
+        _write_local_code(self.local_code, self.config_path)
+    def say(self, msg):
+        self.log.append(f"{time.strftime('%H:%M:%S')} {msg}")
+    def status(self):
+        if self.runner and self.runner.thread and self.runner.thread.is_alive():
+            return "paused" if self.runner.paused else "live"
+        if is_paused_file(self.config_path):
+            return "paused"
+        if not self.cfg.get("server") or not self.cfg.get("token"):
+            return "not-configured"
+        return "stopped"
+    def status_label(self):
+        return {"live": "● CAMERA LIVE — streaming to KirraNVR",
+                "paused": "⏸ Paused — camera is NOT streaming (privacy)",
+                "stopped": "⏹ Stopped — camera is not streaming",
+                "not-configured": "⚪ Not configured yet"}[self.status()]
+    def exchange_code(self, code):
+        """One-time local code -> session id; code rotates so the URL
+        in browser history cannot be reused."""
+        if not code or not _secrets.compare_digest(code, self.local_code):
+            return None
+        sid = _secrets.token_urlsafe(24)
+        self.sessions[sid] = _secrets.token_urlsafe(24)
+        self.local_code = _secrets.token_urlsafe(24)
+        _write_local_code(self.local_code, self.config_path)
+        return sid
+    def csrf_for(self, sid):
+        return self.sessions.get(sid, "")
+    def check_csrf(self, sid, csrf):
+        expect = self.sessions.get(sid, "")
+        return bool(expect and csrf
+                    and _secrets.compare_digest(expect, csrf))
+    # -- actions (form dict -> (ok, message)) -------------------------
+    def _save_common(self, form):
+        for k in ("server", "name", "location"):
+            if form.get(k) is not None:
+                self.cfg[k] = form[k].strip()
+        self.cfg["record"] = form.get("record") == "1"
+        self.cfg["insecure"] = form.get("insecure") == "1"
+    def act_pair(self, form):
+        self._save_common(form)
+        server = self.cfg.get("server", "").rstrip("/")
+        code = (form.get("pairing_code") or "").strip()
+        if not server or not code:
+            return False, "Enter the KirraNVR address and the pairing code."
+        client = KirraClient(server, "", self.cfg.get("insecure", False))
+        try:
+            status, r = client.pair(code, form.get("label")
+                                    or socket.gethostname())
+        except Exception as ex:
+            return False, f"Could not reach KirraNVR at {server}: {ex}"
+        if status != 200 or not r.get("ok") or not r.get("token"):
+            return False, (r.get("error") or
+                           "Pairing failed — create a new code in "
+                           "KirraNVR Settings → Desktop Agent.")
+        self.cfg["token"] = r["token"]   # saved, never displayed
+        save_agent_config(self.cfg, self.config_path)
+        self.say("Paired with KirraNVR — token collected and saved.")
+        return True, ("✅ Paired — token collected and saved on this "
+                      "desktop. Now Detect cameras and confirm.")
+    def act_paste(self, form):
+        self._save_common(form)
+        token = (form.get("token") or "").strip()
+        if token:
+            self.cfg["token"] = token
+        if not self.cfg.get("server") or not self.cfg.get("token"):
+            return False, "Enter the KirraNVR address and paste the token."
+        save_agent_config(self.cfg, self.config_path)
+        self.say("KirraNVR address + token saved.")
+        return True, "✅ Saved. Test connection, then Detect cameras."
+    def act_test(self, form):
+        self._save_common(form)
+        if (form.get("token") or "").strip():
+            self.cfg["token"] = form["token"].strip()
+        if not self.cfg.get("server") or not self.cfg.get("token"):
+            return False, "Not configured — pair or paste a token first."
+        client = KirraClient(self.cfg["server"], self.cfg["token"],
+                             self.cfg.get("insecure", False))
+        try:
+            status, r = client.heartbeat(self.cfg)
+        except Exception as ex:
+            return False, f"Could not reach KirraNVR: {ex}"
+        if status == 200 and r.get("ok"):
+            return True, (f"✅ Connected to KirraNVR "
+                          f"{r.get('server_version', '')} — token accepted.")
+        return False, (f"⚠️ KirraNVR refused: {r.get('error') or status}. "
+                       "Check address/token (revoked or replaced?).")
+    def act_detect(self, form):
+        self._save_common(form)
+        save_agent_config(self.cfg, self.config_path)
+        self.devices = detect_cameras()
+        if self.devices:
+            return True, f"Found {len(self.devices)} camera(s) — pick one and confirm."
+        return False, ("No camera found. Check it is plugged in / not "
+                       "used by another app, then Detect again.")
+    def act_confirm_start(self, form):
+        self._save_common(form)
+        if form.get("confirmed") != "1":
+            return False, ("Tick the confirmation box first — nothing "
+                           "streams without your confirmation.")
+        device_id = form.get("device_id") or self.cfg.get("device_id", "")
+        device = next((d for d in self.devices
+                       if d["device_id"] == device_id), None)
+        if not device:
+            device = device_from_id(device_id, self.cfg.get("name", ""))
+        if not device:
+            return False, "Detect and pick a camera first."
+        if not self.cfg.get("server") or not self.cfg.get("token"):
+            return False, "Pair or paste a token first."
+        self.cfg["device_id"] = device["device_id"]
+        self.cfg["confirmed"] = True
+        if not self.cfg.get("name"):
+            self.cfg["name"] = device["name"]
+        save_agent_config(self.cfg, self.config_path)
+        set_paused_file(False, self.config_path)
+        if self.runner:
+            self.runner.stop()
+        self.runner = AgentRunner(self.cfg, device, status=self.say,
+                                  config_path=self.config_path).start()
+        return True, "● Starting — camera will appear in KirraNVR Live view."
+    def act_pause(self, form):
+        if self.runner:
+            self.runner.pause()
+        else:
+            set_paused_file(True, self.config_path)
+            write_status_file(self.cfg,
+                              device_from_id(self.cfg.get("device_id", "")),
+                              "paused", self.config_path)
+        self.say("⏸ Paused — camera is NOT streaming (privacy).")
+        return True, "⏸ Paused — camera is NOT streaming (privacy)."
+    def act_resume(self, form):
+        if self.runner and self.runner.thread.is_alive():
+            self.runner.resume()
+            return True, "● Resumed — streaming to KirraNVR."
+        return self.act_confirm_start({**form, "confirmed": "1"})
+    def act_stop(self, form):
+        if self.runner:
+            self.runner.stop(); self.runner = None
+        self.say("⏹ Stopped — camera is not streaming.")
+        return True, "⏹ Stopped — camera is not streaming."
+    def dispatch(self, action, form):
+        fn = {"pair": self.act_pair, "paste": self.act_paste,
+              "test": self.act_test, "detect": self.act_detect,
+              "confirm_start": self.act_confirm_start,
+              "pause": self.act_pause, "resume": self.act_resume,
+              "stop": self.act_stop}.get(action)
+        if not fn:
+            return False, "Unknown action."
+        return fn(form)
+    # -- page ----------------------------------------------------------
+    def render(self, csrf, message="", ok=True):
+        e = _html.escape
+        cfg = self.cfg
+        server = e(cfg.get("server", ""))
+        token_saved = bool(cfg.get("token"))
+        devices = "".join(
+            f'<label class=dev><input type=radio name=device_id '
+            f'value="{e(d["device_id"])}"'
+            f'{" checked" if d["device_id"] == cfg.get("device_id") else ""}> '
+            f'{e(d["name"])} <span class=muted>({e(d["kind"])})</span></label>'
+            for d in self.devices) or \
+            '<p class=muted>No cameras listed yet — press Detect cameras.</p>'
+        log = e("\n".join(self.log)) or "No activity yet."
+        msg = (f'<div class="msg {"ok" if ok else "err"}">{e(message)}</div>'
+               if message else "")
+        checked = lambda v: " checked" if v else ""
+        return f"""<!doctype html><html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>KirraNVR Desktop Agent — Configure</title><style>
+body{{font-family:system-ui,sans-serif;background:#17112e;color:#f2eefc;margin:0;padding:16px}}
+main{{max-width:760px;margin:auto}} .card{{background:#241a45;border:1px solid #45357a;border-radius:14px;padding:16px;margin:12px 0}}
+h1{{font-size:24px}} label{{display:block;margin:10px 0 4px}} input[type=text],input[type=password],input[type=url]{{width:100%;box-sizing:border-box;padding:10px;border-radius:8px;border:1px solid #6656a3;background:#120d24;color:#fff}}
+button{{background:#e8b64c;color:#241a45;border:0;border-radius:9px;padding:10px 14px;font-weight:700;cursor:pointer;margin:6px 6px 6px 0}}
+button.ghost{{background:transparent;color:#e8b64c;border:1px solid #e8b64c}}
+.muted{{color:#c9bfe8}} .msg{{padding:12px;border-radius:10px;margin:12px 0}}
+.msg.ok{{background:#14351f}} .msg.err{{background:#4a1620}} .dev{{display:block;padding:8px}}
+pre{{white-space:pre-wrap;background:#120d24;padding:12px;border-radius:10px;max-height:220px;overflow:auto}}
+a{{color:#e8b64c}} .status{{font-size:19px;font-weight:800}}</style></head><body><main>
+<h1>💻 KirraNVR Desktop Agent</h1>
+<p class=status>{e(self.status_label())}</p>
+<p class=muted>● CAMERA LIVE = streaming · ⏸ Paused · ⏹ Stopped · ⚪ Not configured</p>
+<p class=muted>Configure this desktop's webcam for KirraNVR. This page is
+<b>loopback only</b> (127.0.0.1) — it is not reachable from your network.
+Nothing streams until you confirm below; Pause/Stop = privacy, instantly.</p>
+{msg}
+<form method=post>
+<input type=hidden name=csrf value="{e(csrf)}">
+<div class=card><h2>1 · KirraNVR address</h2>
+<label>KirraNVR address (from Settings → Desktop Agent → Agent URL)</label>
+<input type=url name=server id=server value="{server}" placeholder="https://your-nas:8448">
+<label><input type=checkbox name=insecure value=1{checked(cfg.get("insecure"))}>
+ Accept self-signed certificate (own network / Tailscale only — warning)</label></div>
+<div class=card><h2>2 · Collect token with pairing code (easiest)</h2>
+<p class=muted>In KirraNVR: <b>Settings → 💻 Desktop Agent → Pair new desktop</b>,
+then type the one-time code here. The agent collects and saves its token
+automatically — the token is never displayed.</p>
+<label>Desktop label</label>
+<input type=text name=label value="{e(socket.gethostname())}">
+<label>Pairing code (XXXX-XXXX)</label>
+<input type=text name=pairing_code placeholder="XXXX-XXXX" autocomplete=off>
+<button name=action value=pair>🔗 Collect token &amp; pair</button></div>
+<div class=card><h2>…or Paste this desktop's token</h2>
+<p class=muted>{"✅ Token saved •••• (paste a new one only to replace it)." if token_saved else "No token saved yet."}
+<a href="#" id=tokenPageLink target=_blank rel=noopener>Open KirraNVR token page</a>
+(Settings → Desktop Agent: Show existing / Copy).</p>
+<label>Agent token</label>
+<input type=password name=token id=token autocomplete=off placeholder="{"token saved ••••" if token_saved else "Paste token"}">
+<button type=button class=ghost onclick="token.type=token.type=='password'?'text':'password'">👁 Show/hide</button>
+<button name=action value=paste>💾 Save address + token</button>
+<button name=action value=test class=ghost>🔍 Test connection</button></div>
+<div class=card><h2>3 · Camera</h2>
+<button name=action value=detect>🔍 Detect cameras</button>
+{devices}
+<label>Camera name in KirraNVR</label>
+<input type=text name=name value="{e(cfg.get("name", ""))}">
+<label>Location / room</label>
+<input type=text name=location value="{e(cfg.get("location", ""))}">
+<label><input type=checkbox name=record value=1{checked(cfg.get("record", True))}>
+ Record this camera in KirraNVR</label>
+<label><input type=checkbox name=confirmed value=1>
+ <b>I confirm</b> — add this camera to KirraNVR and start streaming</label>
+<button name=action value=confirm_start>▶ Confirm &amp; add camera</button>
+<button name=action value=pause class=ghost>⏸ Pause</button>
+<button name=action value=resume class=ghost>▶ Resume</button>
+<button name=action value=stop class=ghost>⏹ Stop</button></div>
+</form>
+<div class=card><h2>Status / logs</h2><pre>{log}</pre>
+<p class=muted>Agent {AGENT_VERSION} · KirraSyncAU ·
+<a href="https://github.com/KirraSyncAU/KirraNVR" target=_blank rel=noopener>GitHub</a></p></div>
+<details class=card><summary><b>❓ Help → ⭐ About</b></summary>
+<p>KirraNVR Desktop Agent {AGENT_VERSION}<br>KirraSyncAU<br>
+Concept, idea and project management — <b>Rasel Mahmud</b> (founder)<br>
+Developed by <b>Ashi</b> and <b>Arizrah</b>, KirraSyncAU team.</p>
+<p class=muted>GitHub: <a href="https://github.com/KirraSyncAU/KirraNVR">github.com/KirraSyncAU/KirraNVR</a> ·
+<a href="https://github.com/KirraSyncAU">KirraSyncAU</a> ·
+<a href="https://github.com/KirraSyncAU/KirraNVR/releases">Releases</a> ·
+<a href="https://github.com/KirraSyncAU/KirraNVR/issues">Report an issue</a><br>
+MIT licence. Copyright contact: KirraSyncAU@gmail.com.<br>
+Troubleshooting: webcam in use by another app? Close it, Detect again.
+Pairing code expired? Create a new one in KirraNVR (10 min, single use).</p></details>
+<script>
+function upd(){{var s=document.getElementById('server').value.replace(/\\/+$/,'');
+ document.getElementById('tokenPageLink').href=(s?s+'/#desktop-agent':'#');}}
+document.getElementById('server').addEventListener('input',upd);upd();
+</script></main></body></html>"""
+
+def _host_is_loopback(host):
+    h = (host or "").strip().lower()
+    return h in ("127.0.0.1", "localhost", "[::1]") or \
+        h.startswith("127.0.0.1:") or h.startswith("localhost:")
+
+def make_web_server(ui, port=LOOPBACK_PORT):
+    class Handler(_BHRH):
+        def log_message(self, *a):
+            pass
+        def _send(self, body, code=200, ctype="text/html; charset=utf-8",
+                  headers=None):
+            data = body.encode() if isinstance(body, str) else body
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (headers or {}).items():
+                self.send_header(k, v)
+            self.end_headers(); self.wfile.write(data)
+        def _sid(self):
+            m = re.search(r"kirranvr_agent=([A-Za-z0-9_-]+)",
+                          self.headers.get("Cookie", ""))
+            return m.group(1) if m and m.group(1) in ui.sessions else ""
+        def do_GET(self):
+            if not _host_is_loopback(self.headers.get("Host", "")):
+                return self._send("Loopback only.", 403, "text/plain")
+            parsed = _urlparse(self.path)
+            if parsed.path == "/healthz":
+                return self._send(json.dumps(
+                    {"ok": True, "app": "kirranvr-agent",
+                     "version": AGENT_VERSION, "status": ui.status()}),
+                    ctype="application/json")
+            if parsed.path != "/":
+                return self._send("Not found.", 404, "text/plain")
+            code = _parse_qs(parsed.query).get("code", [""])[0]
+            if code:
+                sid = ui.exchange_code(code)
+                if not sid:
+                    return self._send(
+                        "Local code invalid or already used. Open "
+                        "Configure again from the tray / Start Menu.",
+                        403, "text/plain")
+                return self._send("", 302, headers={
+                    "Location": "/",
+                    "Set-Cookie": f"kirranvr_agent={sid}; HttpOnly; "
+                                  "Path=/; SameSite=Strict"})
+            sid = self._sid()
+            if not sid:
+                return self._send(
+                    "Open Configure from the KirraNVR Agent tray / "
+                    "Start Menu (it supplies the one-time local code).",
+                    403, "text/plain")
+            return self._send(ui.render(ui.csrf_for(sid)))
+        def do_POST(self):
+            if not _host_is_loopback(self.headers.get("Host", "")):
+                return self._send("Loopback only.", 403, "text/plain")
+            origin = self.headers.get("Origin", "")
+            if origin and not _host_is_loopback(
+                    _urlparse(origin).netloc):
+                return self._send("Bad origin.", 403, "text/plain")
+            sid = self._sid()
+            if not sid:
+                return self._send("Local session required.", 403,
+                                  "text/plain")
+            try:
+                length = min(int(self.headers.get("Content-Length", 0)),
+                             65536)
+            except ValueError:
+                length = 0
+            form = {k: v[0] for k, v in _parse_qs(
+                self.rfile.read(length).decode("utf-8", "replace")).items()}
+            if not ui.check_csrf(sid, form.get("csrf", "")):
+                return self._send("CSRF check failed — reload the page.",
+                                  403, "text/plain")
+            ok, message = ui.dispatch(form.get("action", ""), form)
+            return self._send(ui.render(ui.csrf_for(sid), message, ok))
+    return _THS((LOOPBACK_HOST, port), Handler)
+
+def _loopback_health(port=LOOPBACK_PORT):
+    try:
+        with urllib.request.urlopen(
+                f"http://{LOOPBACK_HOST}:{port}/healthz", timeout=2) as r:
+            data = json.loads(r.read() or b"{}")
+            return data if data.get("app") == "kirranvr-agent" else None
+    except Exception:
+        return None
+
+def open_configure_web(config_path=None, port=LOOPBACK_PORT):
+    """Tray/Start Menu Configure: open the loopback page in the
+    browser. If the headless agent already serves it, just open it;
+    otherwise serve it here (and stream if already confirmed)."""
+    if _loopback_health(port):
+        code = _read_local_code(config_path)
+        url = loopback_url(code) if port == LOOPBACK_PORT else \
+            f"http://{LOOPBACK_HOST}:{port}/?code={code}"
+        print(f"KirraNVR Agent configure page: {url.split('?')[0]}")
+        _webbrowser.open(url)
+        return 0
+    ui = AgentWebUI(config_path)
+    try:
+        server = make_web_server(ui, port)
+    except OSError as ex:
+        print(f"⚠️ http://{LOOPBACK_HOST}:{port}/ is already used by "
+              f"another app ({ex}). Close it, or use the desktop GUI "
+              "(--gui) instead.")
+        return 1
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    _maybe_start_runner(ui)
+    url = f"http://{LOOPBACK_HOST}:{port}/?code={ui.local_code}"
+    print(f"KirraNVR Agent configure page: http://{LOOPBACK_HOST}:{port}/ "
+          "(loopback only; Ctrl+C stops)")
+    _webbrowser.open(url)
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        if ui.runner:
+            ui.runner.stop()
+        server.shutdown()
+    return 0
+
+def _maybe_start_runner(ui):
+    cfg = ui.cfg
+    if not (cfg.get("server") and cfg.get("token")
+            and cfg.get("confirmed") and cfg.get("device_id")):
+        ui.say("Not configured/confirmed yet — nothing streams.")
+        return False
+    device = device_from_id(cfg["device_id"], cfg.get("name", ""))
+    if not device:
+        return False
+    ui.runner = AgentRunner(cfg, device, status=ui.say,
+                            config_path=ui.config_path).start()
+    return True
+
+def serve_headless_with_web(config_path=None, port=LOOPBACK_PORT):
+    """Scheduled-task / --run mode: loopback config UI always
+    available; streaming only if configured + confirmed."""
+    ui = AgentWebUI(config_path)
+    try:
+        server = make_web_server(ui, port)
+    except OSError:
+        # Another agent copy already serves the page; just stream.
+        server = None
+    if server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        print(f"Configure page: http://{LOOPBACK_HOST}:{port}/ "
+              "(loopback only, tray → Configure)")
+    if not _maybe_start_runner(ui):
+        print("Not configured yet — open Configure (tray / Start Menu), "
+              "collect/paste a token and confirm a camera. "
+              "Nothing streams until then.")
+        write_status_file(ui.cfg, None, "stopped", ui.config_path,
+                          "not configured")
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        if ui.runner:
+            ui.runner.stop()
+        if server:
+            server.shutdown()
+    return 0
+
+
 # ---------------------------------------------------------------------- GUI
 def run_gui(cfg, config_path=None):
     import tkinter as tk
@@ -687,8 +1168,11 @@ def main(argv=None):
     ap.add_argument("--remove-task", action="store_true",
                     help="remove the Windows logon task and exit")
     ap.add_argument("--configure", action="store_true",
-                    help="save server/token to config and exit "
-                         "(installer use; camera still needs GUI confirm)")
+                    help="open the loopback browser configure page "
+                         "(http://127.0.0.1:8771/); with --server/"
+                         "--token it saves them and exits (installer)")
+    ap.add_argument("--web", action="store_true",
+                    help="serve the loopback configure page and open it")
     args = ap.parse_args(argv)
     if args.version:
         print(f"KirraNVR Desktop Agent {AGENT_VERSION}")
@@ -759,6 +1243,8 @@ def main(argv=None):
                            capture_output=True, text=True)
         print((r.stdout or r.stderr or "").strip())
         return r.returncode
+    if args.web or (args.configure and not (args.server or args.token)):
+        return open_configure_web(args.config or None)
     if args.configure:
         save_agent_config(cfg, args.config or None)
         print("Saved KirraNVR address/token to "
@@ -766,53 +1252,29 @@ def main(argv=None):
               "Open Configure / Detect cameras and confirm the camera "
               "before anything streams.")
         return 0
-    if args.gui or not args.run:
+    if args.gui:
         try:
             run_gui(cfg, args.config or None); return 0
         except Exception as ex:
-            print(f"GUI unavailable ({ex}). Use --list then --run --yes.")
-            return 1
-    if not cfg["server"] or not cfg["token"]:
-        print("Not configured yet - open Configure / Detect cameras, "
-              "enter the KirraNVR address + token and confirm a camera. "
-              "Nothing streams until then.")
-        write_status_file(cfg, None, "stopped", args.config or None,
-                          "not configured")
-        return 0
-    devices = detect_cameras()
-    wanted = args.device or cfg.get("device_id", "")
-    device = next((d for d in devices if d["device_id"] == wanted), None)
-    if not device and wanted:
-        device = device_from_id(wanted, cfg.get("name", ""))
-    if not device and devices and not wanted:
-        device = devices[0]
-    if not device:
-        print("Camera not found — run --list first."); return 1
+            print(f"GUI unavailable ({ex}). Opening browser configure page.")
+            return open_configure_web(args.config or None)
+    if not args.run:
+        return open_configure_web(args.config or None)
+    if args.device:
+        cfg["device_id"] = args.device
+    if args.yes:
+        cfg["confirmed"] = True
+        save_agent_config(cfg, args.config or None)
+    if not cfg["server"] or not cfg["token"] or not cfg.get("confirmed"):
+        # Headless/task mode still serves the loopback configure page
+        # so tray Configure works; nothing streams until confirmed.
+        return serve_headless_with_web(args.config or None)
     if not acquire_single_instance(args.config or None):
-        print("KirraNVR Agent is already running - second copy exits.")
-        return 0
-    if cfg.get("confirmed") and cfg.get("device_id") == device["device_id"]:
-        args.yes = True   # confirmed earlier on this desktop (task run)
-    if not args.yes and not sys.stdin.isatty():
-        print("Camera not confirmed on this desktop yet - open "
-              "Configure / Detect cameras and confirm. Nothing streams.")
-        return 0
-    if not args.yes:
-        answer = input(f"Add '{device['name']}' to KirraNVR at {cfg['server']} "
-                       f"and start streaming{' + recording' if cfg['record'] else ''}? "
-                       "[y/N] ").strip().lower()
-        if answer not in ("y", "yes"):
-            print("Cancelled — nothing streamed."); return 0
-    cfg["device_id"] = device["device_id"]; cfg["confirmed"] = True
-    save_agent_config(cfg, args.config or None)
-    runner = AgentRunner(cfg, device, config_path=args.config or None).start()
-    print("● CAMERA LIVE — Ctrl+C stops (privacy).")
-    try:
-        while runner.thread.is_alive():
-            time.sleep(0.5)
-    except KeyboardInterrupt:
-        runner.stop()
-    return 0
+        # Already running (it serves the loopback page): open Configure.
+        print("KirraNVR Agent is already running - opening Configure.")
+        return open_configure_web(args.config or None)
+    print("● CAMERA LIVE if confirmed — Ctrl+C stops (privacy).")
+    return serve_headless_with_web(args.config or None)
 
 if __name__ == "__main__":
     sys.exit(main())

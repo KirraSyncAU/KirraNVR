@@ -38,8 +38,12 @@ LAN claiming admin on an existing install.
   preview before you save (Save anyway if the camera is offline right
   now). Recordings, history and identity survive edits and renames.
 - **💻 Desktop Agent (unique Kirra integration)** — add your computer's
-  webcam (or any connected camera) to KirraNVR: create a token in
-  **Settings → Desktop Agent**, run the agent on that Windows/Mac/Linux
+  webcam (or any connected camera) to KirraNVR: **Pair new desktop**
+  in **Settings → Desktop Agent** for a one-time code, then collect the
+  token in the agent's loopback browser page (**http://127.0.0.1:8771/**,
+  tray → Configure — like the Backup app), or paste that desktop's own existing token
+  (token panel: Agent URL, Show existing with admin password, Copy/Hide,
+  Generate NEW replaces). Run the agent on that Windows/Mac/Linux
   computer, confirm there, and it becomes a normal KirraNVR camera —
   live, snapshot and recording to your NAS. Pause/Stop on the desktop
   is instant privacy; revoke the token any time. See
@@ -112,9 +116,9 @@ python3 app.py --demo --port 8770
 Only record cameras you own or have permission to monitor. Put cameras on
 a separate VLAN with no internet access where possible, change default
 camera passwords, and use KirraNAS Remote Access (Tailscale/Cloudflare)
-instead of port-forwarding. Camera passwords and Desktop Agent token hashes are stored only in
+instead of port-forwarding. Camera passwords and Desktop Agent tokens (encrypted + hash) are stored only in
 `config.json` (mode 600); passwords are never shown in the UI/API and
-agent tokens are shown once at creation. Only confirm a Desktop Agent
+agent tokens are encrypted at rest and only shown after admin re-entry (auto-hide 60s); pairing codes are one-time, 10 minutes. Only confirm a Desktop Agent
 camera on a computer you own — Pause/Stop there stops streaming
 instantly, and revoking its token cuts it off completely.
 

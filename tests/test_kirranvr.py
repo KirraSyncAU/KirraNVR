@@ -880,7 +880,7 @@ class DesktopAgentServerTests(unittest.TestCase):
         self.assertIsNone(app._desktop_frame_for_recording("c1",now=1005))
     def test_agent_ui_present(self):
         for token in ("Desktop Agent","createAgentToken","revokeAgentToken",
-                      "shown only once","agentTokenList","KirraNAS does not mint"):
+                      "Show existing","agentTokenList","KirraNAS does not mint"):
             self.assertIn(token,app.PAGE)
     def test_version_030(self):
         self.assertEqual(app.VERSION,"0.3.0")
@@ -1088,3 +1088,200 @@ class HelpAboutTests(unittest.TestCase):
                 / "KirraNVRAgentTray.ps1").read_text()
         self.assertIn("About KirraNVR Agent", tray)
         self.assertIn("Rasel Mahmud", tray)
+
+class TokenPanelPairingTests(unittest.TestCase):
+    def setUp(self):
+        app.DEMO=True
+        app._DEMO_CFG={"cameras":[],"nvrs":[],"agent_tokens":[],"agent_pairing":[],
+            "audit":[],"storage_path":"/tmp/nvr","retention_days":14,
+            "alerts":{},"oidc":{},"users":{}}
+        app.REVEAL_ATTEMPTS.clear(); app.PAIR_ATTEMPTS.clear()
+        app.AGENT_LIVE.clear()
+        r=app.agent_token_action({"action":"create","label":"Study PC"})
+        self.plain=r["token"]; self.id=r["agent_token"]["id"]
+    def test_encrypted_at_rest_and_reveal_demo_password(self):
+        cfg=app.load_config()
+        self.assertNotIn(self.plain,str(cfg))
+        self.assertTrue(cfg["agent_tokens"][0]["token_enc"].startswith("v1:"))
+        bad=app.agent_token_action({"action":"reveal","id":self.id,"password":"no"})
+        self.assertFalse(bad["ok"]); self.assertNotIn(self.plain,str(bad))
+        ok=app.agent_token_action({"action":"reveal","id":self.id,"password":"demo"})
+        self.assertTrue(ok["ok"]); self.assertEqual(ok["token"],self.plain)
+        self.assertEqual(ok["auto_hide_s"],60)
+        audit=str(app.load_config()["audit"])
+        self.assertIn("agent_token_reveal",audit); self.assertNotIn(self.plain,audit)
+    def test_reveal_own_admin_and_sso_confirm(self):
+        cfg=app.load_config()
+        cfg["users"]={"rasel":{**app.hash_password("correct horse"),"role":"admin"}}
+        app.save_config(cfg)
+        sess={"username":"rasel","role":"admin","source":"kirranvr"}
+        self.assertFalse(app.agent_token_action(
+            {"action":"reveal","id":self.id,"password":"wrong"},sess)["ok"])
+        self.assertTrue(app.agent_token_action(
+            {"action":"reveal","id":self.id,"password":"correct horse"},sess)["ok"])
+        cfg=app.load_config(); cfg["users"]={}; app.save_config(cfg)
+        app.DEMO=False
+        try:
+            sso={"username":"rasel","role":"admin","source":"kirranas-oidc"}
+            # load/save still demo store? DEMO False reads disk; patch
+            orig=(app.load_config,app.save_config)
+            store=app._DEMO_CFG
+            app.load_config=lambda: store; app.save_config=lambda c: None
+            try:
+                self.assertEqual(app.reveal_mode(store,sso),"sso-confirm")
+                self.assertFalse(app.verify_admin_reveal(store,sso,"password"))
+                self.assertTrue(app.verify_admin_reveal(store,sso,"SHOW TOKEN"))
+            finally:
+                app.load_config,app.save_config=orig
+        finally:
+            app.DEMO=True
+    def test_reveal_rate_limit_and_legacy_cannot_show(self):
+        cfg=app.load_config()
+        cfg["agent_tokens"].append({"id":"legacy1","label":"Old","hash":"x",
+            "created":"","last_seen":"","hostname":"","os":"",
+            "agent_version":"","cameras":[]})
+        app.save_config(cfg)
+        r=app.agent_token_action({"action":"reveal","id":"legacy1","password":"demo"})
+        self.assertFalse(r["ok"]); self.assertIn("cannot be shown",r["error"])
+        for _ in range(5):
+            app.agent_token_action({"action":"reveal","id":self.id,"password":"no"})
+        r=app.agent_token_action({"action":"reveal","id":self.id,"password":"demo"})
+        self.assertFalse(r["ok"]); self.assertIn("Too many",r["error"])
+    def test_rotate_invalidates_old(self):
+        other=app.agent_token_action({"action":"create","label":"Other PC"})
+        r=app.agent_token_action({"action":"rotate","id":self.id})
+        # unique per desktop: rotating one leaves the other working
+        self.assertIsNotNone(app.authenticate_agent(
+            app.load_config(),other["token"]))
+        self.assertTrue(r["ok"]); self.assertNotEqual(r["token"],self.plain)
+        cfg=app.load_config()
+        self.assertIsNone(app.authenticate_agent(cfg,self.plain))
+        self.assertIsNotNone(app.authenticate_agent(cfg,r["token"]))
+        self.assertNotIn(r["token"],str(cfg))
+    def test_panel_info_always_visible_fields(self):
+        info=app.agent_panel_info(app.load_config(),"https://nas:8448",
+                                  {"username":"demo","source":"kirranvr"})
+        self.assertEqual(info["agent_url"],"https://nas:8448")
+        self.assertEqual(info["agent_endpoint"],"https://nas:8448/api/agent")
+        self.assertEqual(info["port"],"8448"); self.assertEqual(info["token_count"],1)
+        self.assertIn("Each desktop gets its own token",info["warning"])
+        self.assertIn("do not copy another desktop",info["warning"])
+        for k in ("hostname","lan_ip","last_used","status","reveal_mode"):
+            self.assertIn(k,info)
+        for needle in ("Pair new desktop (collect token)","Show existing",
+                       "Generate NEW (replaces existing)","agentUrl",
+                       "agentPanelDetails","Each desktop gets its own token",
+                       "desktop-agent","openAgentPanel","127.0.0.1:8771"):
+            self.assertIn(needle,app.PAGE)
+    def test_pairing_collect_expire_reuse(self):
+        r=app.agent_token_action({"action":"pair_create","label":"Laptop"},
+                                 base_url="https://nas:8448")
+        self.assertTrue(r["ok"]); code=r["pairing_code"]
+        self.assertRegex(code,r"^[A-Z2-9]{4}-[A-Z2-9]{4}$")
+        self.assertNotIn(code.replace("-",""),str(app.load_config()["agent_pairing"]))
+        bad,c=app.agent_pair({"code":"AAAA-AAAA"},"1.2.3.4","https://nas:8448")
+        self.assertEqual(c,403)
+        ok,c=app.agent_pair({"code":code.lower(),"hostname":"laptop-1",
+                             "os":"Windows 11","agent_version":"0.3.0"},
+                            "1.2.3.4","https://nas:8448")
+        self.assertEqual(c,200); self.assertTrue(ok["ok"])
+        self.assertIsNotNone(app.authenticate_agent(app.load_config(),ok["token"]))
+        self.assertNotEqual(ok["token"],self.plain)  # own token per desktop
+        self.assertNotIn(ok["token"],str(app.load_config()))
+        again,c=app.agent_pair({"code":code},"1.2.3.4","https://nas:8448")
+        self.assertEqual(c,403)  # single use
+        r2=app.agent_token_action({"action":"pair_create","label":"Old"})
+        expired,c=app.agent_pair({"code":r2["pairing_code"]},"5.6.7.8",
+                                 "https://nas:8448",
+                                 now=__import__("time").time()+601)
+        self.assertEqual(c,403)
+        audit=str(app.load_config()["audit"])
+        self.assertIn("agent_pair_redeem",audit)
+        self.assertNotIn(ok["token"],audit)
+    def test_pairing_rate_limit(self):
+        for _ in range(10):
+            app.agent_pair({"code":"AAAA-AAAA"},"9.9.9.9","https://nas")
+        r,c=app.agent_pair({"code":"AAAA-AAAA"},"9.9.9.9","https://nas")
+        self.assertEqual(c,429)
+
+class AgentLoopbackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        path=Path(__file__).resolve().parent.parent/"agent"/"kirranvr_agent.py"
+        spec=importlib.util.spec_from_file_location("kirranvr_agent_web",path)
+        cls.agent=importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.agent)
+    def _ui(self,td):
+        return self.agent.AgentWebUI(Path(td)/"kirranvr-agent.json")
+    def test_loopback_bind_and_host_check(self):
+        import tempfile
+        self.assertEqual(self.agent.LOOPBACK_HOST,"127.0.0.1")
+        self.assertEqual(self.agent.LOOPBACK_PORT,8771)
+        self.assertTrue(self.agent._host_is_loopback("127.0.0.1:8771"))
+        self.assertTrue(self.agent._host_is_loopback("localhost:8771"))
+        self.assertFalse(self.agent._host_is_loopback("192.168.1.5:8771"))
+        self.assertFalse(self.agent._host_is_loopback("evil.example"))
+        with tempfile.TemporaryDirectory() as td:
+            ui=self._ui(td); srv=self.agent.make_web_server(ui,port=0)
+            try:
+                self.assertEqual(srv.server_address[0],"127.0.0.1")
+            finally:
+                srv.server_close()
+    def test_local_code_session_csrf_and_masked_token(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            ui=self._ui(td)
+            self.assertIsNone(ui.exchange_code("wrong"))
+            sid=ui.exchange_code(ui.local_code)
+            self.assertTrue(sid)
+            # code rotated: old code cannot be reused (history-safe)
+            csrf=ui.csrf_for(sid)
+            self.assertTrue(ui.check_csrf(sid,csrf))
+            self.assertFalse(ui.check_csrf(sid,"wrong"))
+            self.assertFalse(ui.check_csrf("nosession",csrf))
+            ui.cfg.update(server="https://nas:8448",token="knvr_agent_SECRETVALUE")
+            page=ui.render(csrf)
+            self.assertNotIn("SECRETVALUE",page)
+            self.assertIn("token saved",page)
+            for needle in ("Collect token","pairing code","Paste","Detect cameras",
+                           "I confirm","CAMERA LIVE","Paused","Help",
+                           "About","127.0.0.1","Open KirraNVR token page",
+                           "#desktop-agent"):
+                self.assertIn(needle,page)
+    def test_pair_action_saves_token_not_displayed(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            ui=self._ui(td)
+            class FakeClient:
+                def __init__(self,*a): pass
+                def pair(self,code,label):
+                    assert code=="ABCD-EFGH"
+                    return 200,{"ok":True,"token":"knvr_agent_COLLECTED"}
+            orig=self.agent.KirraClient; self.agent.KirraClient=FakeClient
+            try:
+                ok,msg=ui.dispatch("pair",{"server":"https://nas:8448",
+                    "pairing_code":"ABCD-EFGH","label":"Laptop"})
+            finally:
+                self.agent.KirraClient=orig
+            self.assertTrue(ok); self.assertNotIn("COLLECTED",msg)
+            saved=self.agent.load_agent_config(ui.config_path)
+            self.assertEqual(saved["token"],"knvr_agent_COLLECTED")
+            self.assertNotIn("COLLECTED",ui.render("csrf"))
+    def test_detect_confirm_requires_checkbox(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            ui=self._ui(td)
+            ui.cfg.update(server="https://nas:8448",token="x")
+            ui.devices=[{"device_id":"opencv:0","name":"Camera 0",
+                         "kind":"opencv","index":0}]
+            ok,msg=ui.dispatch("confirm_start",{"device_id":"opencv:0"})
+            self.assertFalse(ok); self.assertIn("confirmation",msg)
+            self.assertIsNone(ui.runner)
+            # detect mock
+            orig=self.agent.detect_cameras
+            self.agent.detect_cameras=lambda: ui.devices
+            try:
+                ok,msg=ui.dispatch("detect",{})
+            finally:
+                self.agent.detect_cameras=orig
+            self.assertTrue(ok); self.assertIn("Found 1",msg)

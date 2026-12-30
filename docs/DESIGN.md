@@ -65,9 +65,18 @@ gatekeeper, credited upstream) remains possible under its MIT licence.
   stops recording and is respected by scheduler/live, re-enable resumes
   per schedule; stream/credential/quality changes restart the recorder;
   audit log records field names only.
-- **Desktop Agent**: KirraNVR-issued tokens (shown once, SHA-256 hash at
-  rest in config 0600, constant-time compare, revoke, audit) — KirraNAS
-  does not mint them. Token-authenticated register/heartbeat/state/frame
+- **Desktop Agent**: KirraNVR-issued tokens, **unique per desktop/agent**
+  (never one shared token; each pairing-code collect creates that
+  desktop's own token, labelled by desktop/hostname; cameras, heartbeat,
+  frame-rate, revoke and rotate are scoped to that token_id; Generate
+  NEW replaces only that desktop's token). Token panel always visible
+  (Agent URL, hostname/LAN IP/port/endpoint/count/last used/status,
+  Show existing with admin re-entry + auto-hide 60s, Copy/Hide);
+  tokens encrypted at rest (encrypt-then-MAC, server secret in config
+  0600) with SHA-256 hash authenticating, constant-time compare, audit.
+  Pairing codes: one-time XXXX-XXXX, 10 min, hashed, rate-limited,
+  redeemed at POST /api/agent/pair. KirraNAS does not mint tokens.
+  Token-authenticated register/heartbeat/state/frame
   API (header auth, size/rate limits, JPEG validation, no token logging).
   Registration requires desktop-side confirmation and is idempotent by
   agent install id + device id, creating a normal camera
@@ -77,7 +86,7 @@ gatekeeper, credited upstream) remains possible under its MIT licence.
   (libx264) into the existing segment/retention/playback machinery.
   Agent client (`agent/`): Windows DirectShow/MediaFoundation, macOS
   AVFoundation, Linux V4L2 detection; OpenCV or ffmpeg capture; Tkinter
-  GUI + CLI, optional tray, reconnect backoff, TLS verified by default.
+  loopback browser config http://127.0.0.1:8771/ like the Backup app (loopback bind only, one-time local code → HttpOnly SameSite cookie, CSRF, Host check, token masked; tray/Start Menu/post-install Configure opens it, headless task serves it), Tkinter GUI fallback + CLI, native Windows tray, reconnect backoff, TLS verified by default.
 
 ## Roadmap
 

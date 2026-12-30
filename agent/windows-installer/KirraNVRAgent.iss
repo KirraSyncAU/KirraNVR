@@ -42,7 +42,7 @@ Source: "KirraNVRAgentTray.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{commonappdata}\KirraNVRAgent"; Permissions: users-modify
 
 [Icons]
-Name: "{group}\KirraNVR Agent Configure"; Filename: "{app}\KirraNVRAgent.exe"; Parameters: "--gui --config ""{commonappdata}\KirraNVRAgent\kirranvr-agent.json"""; IconFilename: "{app}\kirranvr.ico"
+Name: "{group}\KirraNVR Agent Configure"; Filename: "{app}\KirraNVRAgent.exe"; Parameters: "--configure --config ""{commonappdata}\KirraNVRAgent\kirranvr-agent.json"""; IconFilename: "{app}\kirranvr.ico"
 Name: "{group}\KirraNVR Agent Status"; Filename: "{app}\KirraNVRAgent.exe"; Parameters: "--status --config ""{commonappdata}\KirraNVRAgent\kirranvr-agent.json"""
 Name: "{group}\KirraNVR Agent Tray"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\KirraNVRAgentTray.ps1"""; IconFilename: "{app}\kirranvr.ico"
 Name: "{group}\Uninstall KirraNVR Agent"; Filename: "{uninstallexe}"
@@ -62,7 +62,7 @@ Filename: "{app}\KirraNVRAgent.exe"; Parameters: "--configure --server ""{code:G
 ; Only streams if configured + confirmed + enabled in KirraNVR.
 Filename: "{app}\KirraNVRAgent.exe"; Parameters: "--install-task --config ""{commonappdata}\KirraNVRAgent\kirranvr-agent.json"""; Flags: runhidden waituntilterminated runasoriginaluser
 ; Fresh install, no params: open Configure after install (ticked by default)
-Filename: "{app}\KirraNVRAgent.exe"; Parameters: "--gui --config ""{commonappdata}\KirraNVRAgent\kirranvr-agent.json"""; Description: "Configure KirraNVR Agent (detect + confirm camera)"; Flags: postinstall nowait skipifsilent; Check: NoServerToken
+Filename: "{app}\KirraNVRAgent.exe"; Parameters: "--configure --config ""{commonappdata}\KirraNVRAgent\kirranvr-agent.json"""; Description: "Configure KirraNVR Agent (browser page 127.0.0.1:8771, pair/collect token + confirm camera)"; Flags: postinstall nowait skipifsilent; Check: NoServerToken
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\KirraNVRAgentTray.ps1"""; Description: "Start KirraNVR Agent tray icon"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [UninstallRun]

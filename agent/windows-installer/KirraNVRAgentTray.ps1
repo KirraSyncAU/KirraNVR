@@ -1,5 +1,5 @@
 # KirraNVR Desktop Agent tray icon - native Windows, no extra deps.
-# Menu: Status / Open KirraNVR / Configure-Detect cameras /
+# Menu: Status / Open KirraNVR / Configure (browser page) /
 #       Pause-Resume camera / Logs / Update check / About / Restart agent /
 #       Uninstall / Exit tray.
 # Auto-start at logon (HKLM Run + common Startup shortcut, set by
@@ -61,7 +61,7 @@ function Get-Status {
   } catch {}
   if (Test-Paused) { $state = "paused (privacy - NOT streaming)" }
   $server = Get-Server
-  if (-not $server) { return "Not configured yet. Use Configure / Detect cameras, paste the KirraNVR address + token, and confirm your camera. Nothing streams until then." }
+  if (-not $server) { return "Not configured yet. Use Configure (browser page), paste the KirraNVR address + token, and confirm your camera. Nothing streams until then." }
   try { $r = Invoke-WebRequest -Uri $server -UseBasicParsing -TimeoutSec 5
         return "Camera $state$(if ($camera) { " ($camera)" }). KirraNVR $host2 answering (HTTP $($r.StatusCode))." }
   catch { return "Camera $state. KirraNVR $server not answering: $($_.Exception.Message)" }
@@ -72,10 +72,10 @@ $add = { param($label, $action) $i = $menu.Items.Add($label); $i.Add_Click($acti
 & $add "Open KirraNVR" {
   $server = Get-Server
   if ($server) { Start-Process $server }
-  else { Show-Msg "KirraNVR Agent" "Not configured yet - use Configure / Detect cameras first." }
+  else { Show-Msg "KirraNVR Agent" "Not configured yet - use Configure (browser page) first." }
 } | Out-Null
-& $add "Configure / Detect cameras" {
-  Start-Process $exe -ArgumentList "--gui --config `"$Config`""
+& $add "Configure (browser page)" {
+  Start-Process $exe -ArgumentList "--configure --config `"$Config`""
 } | Out-Null
 $pauseItem = & $add "Pause camera (privacy)" {
   if (Test-Paused) {

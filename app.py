@@ -35,6 +35,8 @@ PREVIEWS = {}           # token -> {cam, exp} ephemeral add-camera test preview 
 DESKTOP_FRAMES = {}     # cam_id -> {jpeg,ts,state} latest Desktop Agent frame (memory only)
 AGENT_LIVE = {}         # token_id -> {last_seen,hostname,os,agent_version,cameras}
 AGENT_FRAME_TIMES = {}  # token_id -> [timestamps] frame rate limiting
+REVEAL_ATTEMPTS = {}    # key -> [timestamps] token reveal rate limiting
+PAIR_ATTEMPTS = {}      # ip -> [timestamps] pairing redeem rate limiting
 LOCK = threading.Lock()
 
 # ---------------------------------------------------------------- profiles
@@ -1062,6 +1064,7 @@ def load_config():
     cfg.setdefault("cameras",[])
     if not isinstance(cfg.get("nvrs"),list): cfg["nvrs"]=[]
     if not isinstance(cfg.get("agent_tokens"),list): cfg["agent_tokens"]=[]
+    if not isinstance(cfg.get("agent_pairing"),list): cfg["agent_pairing"]=[]
     if not isinstance(cfg.get("audit"),list): cfg["audit"]=[]
     return cfg
 
@@ -1376,19 +1379,71 @@ def camera_action(data):
 # a desktop/laptop detects its webcam (and any connected camera) and,
 # after the user confirms on that desktop, adds it to KirraNVR as a
 # normal camera. KirraNVR generates its OWN agent tokens — KirraNAS does
-# not mint them. Only the token hash is stored; the plain token is shown
-# once at creation and never logged or returned again.
+# not mint them. Token panel follows the Kirra token-panel standard
+# (KirraWatch structure, always visible): Agent URL + settings details,
+# unique token per desktop (never shared), Show existing
+# (admin password / SSO typed confirmation, auto-hide 60s in UI),
+# Copy/Hide, Generate NEW (replaces existing). New/rotated tokens are
+# encrypted at rest (encrypt-then-MAC, server secret in config 0600)
+# so Show existing can work; the SHA-256 hash is still what
+# authenticates. Legacy hash-only tokens cannot be shown. Plain tokens
+# appear ONLY in create/rotate/reveal/pair responses — never in state,
+# logs, audit or public_camera. Pairing codes let a desktop COLLECT
+# its token: one-time XXXX-XXXX, 10 min, hashed at rest.
 AGENT_TOKEN_PREFIX="knvr_agent_"
 AGENT_FRAME_MAX=2*1024*1024
 AGENT_FRAME_RATE=20          # max frames/second per token
+PAIR_CODE_TTL=600
+PAIR_ALPHABET="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 def _token_hash(token):
     return hashlib.sha256((token or "").encode()).hexdigest()
+def _token_secret(cfg,create=False):
+    s=cfg.get("agent_token_secret") or ""
+    if not s and create:
+        s=secrets.token_hex(32); cfg["agent_token_secret"]=s
+    return s
+def _enc_keys(secret):
+    raw=bytes.fromhex(secret)
+    return (hmac.new(raw,b"kirranvr-token-enc",hashlib.sha256).digest(),
+            hmac.new(raw,b"kirranvr-token-mac",hashlib.sha256).digest())
+def encrypt_token(cfg,plain):
+    enc_key,mac_key=_enc_keys(_token_secret(cfg,create=True))
+    nonce=secrets.token_bytes(16); data=plain.encode(); stream=b""; ctr=0
+    while len(stream)<len(data):
+        stream+=hmac.new(enc_key,nonce+ctr.to_bytes(4,"big"),
+                         hashlib.sha256).digest(); ctr+=1
+    cipher=bytes(a^b for a,b in zip(data,stream))
+    tag=hmac.new(mac_key,nonce+cipher,hashlib.sha256).digest()
+    b=lambda x: base64.urlsafe_b64encode(x).decode()
+    return f"v1:{b(nonce)}:{b(cipher)}:{b(tag)}"
+def decrypt_token(cfg,blob):
+    try:
+        ver,n,c,tag=(blob or "").split(":")
+        if ver!="v1": return None
+        nonce=base64.urlsafe_b64decode(n); cipher=base64.urlsafe_b64decode(c)
+        given=base64.urlsafe_b64decode(tag)
+        secret=_token_secret(cfg)
+        if not secret: return None
+        enc_key,mac_key=_enc_keys(secret)
+        expect=hmac.new(mac_key,nonce+cipher,hashlib.sha256).digest()
+        if not hmac.compare_digest(expect,given): return None
+        stream=b""; ctr=0
+        while len(stream)<len(cipher):
+            stream+=hmac.new(enc_key,nonce+ctr.to_bytes(4,"big"),
+                             hashlib.sha256).digest(); ctr+=1
+        return bytes(a^b for a,b in zip(cipher,stream)).decode()
+    except Exception:
+        return None
+def _new_plain_token(cfg,rec):
+    plain=AGENT_TOKEN_PREFIX+secrets.token_urlsafe(32)
+    rec["hash"]=_token_hash(plain); rec["token_enc"]=encrypt_token(cfg,plain)
+    return plain
 def create_agent_token(cfg,label=""):
     label=(label or "Desktop").strip()[:60] or "Desktop"
-    plain=AGENT_TOKEN_PREFIX+secrets.token_urlsafe(32)
-    rec={"id":secrets.token_hex(6),"label":label,"hash":_token_hash(plain),
+    rec={"id":secrets.token_hex(6),"label":label,"hash":"",
          "created":time.strftime("%Y-%m-%d %H:%M:%S"),"last_seen":"",
          "hostname":"","os":"","agent_version":"","cameras":[]}
+    plain=_new_plain_token(cfg,rec)
     cfg.setdefault("agent_tokens",[]).append(rec)
     audit_log(cfg,"agent_token_create",{"token_id":rec["id"],"label":label})
     return rec,plain
@@ -1399,12 +1454,16 @@ def public_agent_token(rec,cfg=None):
         cams=[c["name"] for c in cfg.get("cameras",[])
               if c.get("source_type")=="desktop_agent"
               and c.get("agent_token_id")==rec["id"]]
+    last=live.get("last_seen") or rec.get("last_seen","")
+    status=("connected" if live.get("ts") and time.time()-live["ts"]<180
+            else "seen" if last else "never connected")
     return {"id":rec["id"],"label":rec.get("label",""),"created":rec.get("created",""),
-            "last_seen":live.get("last_seen") or rec.get("last_seen",""),
+            "last_seen":last,"last_used":last,"status":status,
             "hostname":live.get("hostname") or rec.get("hostname",""),
             "os":live.get("os") or rec.get("os",""),
             "agent_version":live.get("agent_version") or rec.get("agent_version",""),
             "cameras":cams or rec.get("cameras",[]),
+            "can_show":bool(rec.get("token_enc")),
             "token_masked":AGENT_TOKEN_PREFIX+"••••••••"}
 def authenticate_agent(cfg,token):
     if not token or not token.startswith(AGENT_TOKEN_PREFIX): return None
@@ -1412,13 +1471,161 @@ def authenticate_agent(cfg,token):
     for rec in cfg.get("agent_tokens",[]):
         if hmac.compare_digest(rec.get("hash",""),digest): return rec
     return None
-def agent_token_action(data):
+def _lan_ip():
+    try:
+        s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8",80)); ip=s.getsockname()[0]; s.close(); return ip
+    except Exception:
+        try: return socket.gethostbyname(socket.gethostname())
+        except Exception: return ""
+def reveal_mode(cfg,session):
+    """password = own-admin/PAM password exists to re-enter;
+    sso-confirm = SSO-only session, typed confirmation instead."""
+    if cfg.get("users"): return "password"
+    if session and session.get("source")=="kirranas-oidc": return "sso-confirm"
+    if DEMO: return "password"
+    return "password"   # Linux/PAM session: re-enter host password
+def agent_panel_info(cfg,base_url="",session=None):
+    base=(base_url or "").rstrip("/")
+    port=""
+    m=re.match(r"^[a-z]+://[^/:]+(?::(\d+))?",base)
+    if m: port=m.group(1) or ("443" if base.startswith("https") else "80")
+    toks=[public_agent_token(r,cfg) for r in cfg.get("agent_tokens",[])]
+    last_used=max([t["last_used"] for t in toks if t["last_used"]],default="")
+    status=("connected" if any(t["status"]=="connected" for t in toks)
+            else "waiting for agent" if toks else "no tokens yet")
+    return {"agent_url":base,"agent_endpoint":base+"/api/agent",
+            "pair_endpoint":base+"/api/agent/pair",
+            "hostname":socket.gethostname(),"lan_ip":_lan_ip(),
+            "port":port,"token_count":len(toks),"last_used":last_used,
+            "status":status,"reveal_mode":reveal_mode(cfg,session),
+            "warning":"Each desktop gets its own token. Pair/create a token for each computer; do not copy another desktop's token. Reinstalling same desktop: reveal/reuse its existing token. Generate NEW replaces only that desktop's token; other desktops are unaffected."}
+def verify_admin_reveal(cfg,session,password):
+    """Re-entry check before showing a token. Own admin password, or
+    PAM host password for Linux sessions, or (SSO-only, no local
+    password exists) typed SHOW TOKEN confirmation in an admin
+    session — stated plainly in the panel."""
+    password=password or ""
+    users=cfg.get("users") or {}
+    if DEMO and not users: return password=="demo"
+    if users:
+        uname=(session or {}).get("username","")
+        if uname in users: return bool(own_user_auth(cfg,uname,password))
+        return any(own_user_auth(cfg,u,password) for u in users)
+    if session and session.get("source")=="kirranas-oidc":
+        return (session.get("role")=="admin"
+                and password.strip().upper()=="SHOW TOKEN")
+    uname=(session or {}).get("username","")
+    return bool(uname and password and pam_auth(uname,password))
+def _rate_limited(store,key,limit,window,now=None):
+    now=now or time.time()
+    hits=[x for x in store.get(key,[]) if now-x<window]
+    store[key]=hits
+    if len(hits)>=limit: return True
+    hits.append(now); return False
+def create_pairing_code(cfg,label="",now=None):
+    now=now or time.time()
+    raw="".join(secrets.choice(PAIR_ALPHABET) for _ in range(8))
+    code=f"{raw[:4]}-{raw[4:]}"
+    rec={"id":secrets.token_hex(6),"code_hash":_token_hash(raw),
+         "label":(label or "").strip()[:60],"created_ts":now,
+         "expires_ts":now+PAIR_CODE_TTL,"used":False}
+    cfg.setdefault("agent_pairing",[]).append(rec)
+    cfg["agent_pairing"]=[r for r in cfg["agent_pairing"]
+                          if not r.get("used") and r["expires_ts"]>now-3600][-20:]
+    audit_log(cfg,"agent_pair_create",{"pair_id":rec["id"],
+                                       "label":rec["label"]})
+    return rec,code
+def agent_pair(data,client_ip="",base_url="",now=None):
+    """Desktop collects its token with a one-time pairing code."""
+    now=now or time.time()
+    generic={"ok":False,"error":"Pairing code invalid, expired or "
+                                "already used — create a new code in "
+                                "KirraNVR Settings → Desktop Agent."}
+    if _rate_limited(PAIR_ATTEMPTS,client_ip or "?",10,600,now):
+        return {"ok":False,"error":"Too many pairing attempts — wait "
+                                    "a few minutes and try again."},429
+    cfg=load_config()
+    raw=re.sub(r"[^A-Za-z0-9]","",(data.get("code") or "")).upper()
+    digest=_token_hash(raw) if raw else ""
+    rec=next((r for r in cfg.get("agent_pairing",[])
+              if hmac.compare_digest(r.get("code_hash",""),digest)),None)
+    if not rec or rec.get("used") or rec.get("expires_ts",0)<now:
+        audit_log(cfg,"agent_pair_fail",{"label":(data.get("label") or "")[:60]})
+        save_config(cfg)
+        return generic,403
+    rec["used"]=True; rec["used_ts"]=now
+    label=((data.get("label") or data.get("hostname") or rec.get("label")
+            or "Desktop").strip()[:60] or "Desktop")
+    tok,plain=create_agent_token(cfg,label)
+    tok["hostname"]=(data.get("hostname") or "")[:80]
+    tok["os"]=(data.get("os") or "")[:80]
+    tok["agent_version"]=(data.get("agent_version") or "")[:30]
+    audit_log(cfg,"agent_pair_redeem",{"pair_id":rec["id"],
+                                       "token_id":tok["id"],"label":label})
+    save_config(cfg)
+    return {"ok":True,"message":"Paired — token collected and saved "
+                                 "on this desktop.",
+            "token":plain,"label":label,
+            "server":(base_url or "").rstrip("/"),
+            "server_version":VERSION},200
+def agent_token_action(data,session=None,client_ip="",base_url=""):
     cfg=load_config(); act=data.get("action","")
     if act=="create":
         rec,plain=create_agent_token(cfg,data.get("label",""))
         save_config(cfg)
-        return {"ok":True,"message":"Desktop Agent token created — copy it now, it is shown only once.",
+        return {"ok":True,"message":"Desktop Agent token created — copy it now, or use Show existing later with your admin password.",
                 "token":plain,"agent_token":public_agent_token(rec,cfg)}
+    if act=="pair_create":
+        rec,code=create_pairing_code(cfg,data.get("label",""))
+        save_config(cfg)
+        return {"ok":True,"message":"Pairing code created — enter it in "
+                                     "the Desktop Agent within 10 minutes.",
+                "pairing_code":code,"expires_in_s":PAIR_CODE_TTL,
+                "agent_url":(base_url or "").rstrip("/")}
+    if act=="reveal":
+        key=f"{(session or {}).get('username','?')}|{client_ip}"
+        if _rate_limited(REVEAL_ATTEMPTS,key,5,300):
+            return {"ok":False,"error":"Too many reveal attempts — wait "
+                                        "a few minutes."}
+        rec=next((r for r in cfg.get("agent_tokens",[])
+                  if r["id"]==data.get("id")),None)
+        if not rec: return {"ok":False,"error":"Token not found"}
+        if not verify_admin_reveal(cfg,session,data.get("password","")):
+            audit_log(cfg,"agent_token_reveal_fail",{"token_id":rec["id"]})
+            save_config(cfg)
+            mode=reveal_mode(cfg,session)
+            return {"ok":False,"error":("Type SHOW TOKEN to confirm "
+                    "(KirraNAS SSO sign-in has no local password)."
+                    if mode=="sso-confirm" else
+                    "Admin password incorrect — token not shown.")}
+        if not rec.get("token_enc"):
+            return {"ok":False,"error":"This token was created before "
+                    "Show existing existed and cannot be shown — use "
+                    "Generate NEW (replaces existing) and update that "
+                    "desktop."}
+        plain=decrypt_token(cfg,rec["token_enc"])
+        if not plain:
+            return {"ok":False,"error":"Token cannot be decrypted — "
+                                        "Generate NEW instead."}
+        audit_log(cfg,"agent_token_reveal",{"token_id":rec["id"],
+                                            "label":rec.get("label","")})
+        save_config(cfg)
+        return {"ok":True,"token":plain,"auto_hide_s":60,
+                "message":"Token shown — it hides again in 60 seconds."}
+    if act=="rotate":
+        rec=next((r for r in cfg.get("agent_tokens",[])
+                  if r["id"]==data.get("id")),None)
+        if not rec: return {"ok":False,"error":"Token not found"}
+        plain=_new_plain_token(cfg,rec)
+        rec["rotated"]=time.strftime("%Y-%m-%d %H:%M:%S")
+        audit_log(cfg,"agent_token_rotate",{"token_id":rec["id"],
+                                            "label":rec.get("label","")})
+        save_config(cfg)
+        return {"ok":True,"token":plain,
+                "message":"NEW token generated — the old token no "
+                          "longer works. Update that desktop now.",
+                "agent_token":public_agent_token(rec,cfg)}
     if act=="revoke":
         rec=next((r for r in cfg.get("agent_tokens",[]) if r["id"]==data.get("id")),None)
         if not rec: return {"ok":False,"error":"Token not found"}
@@ -1429,12 +1636,13 @@ def agent_token_action(data):
         return {"ok":True,"message":"Token revoked — that desktop can no longer connect."}
     if act=="list":
         return {"ok":True,"agent_tokens":[public_agent_token(r,cfg)
-                                          for r in cfg.get("agent_tokens",[])]}
+                                          for r in cfg.get("agent_tokens",[])],
+                "agent_panel":agent_panel_info(cfg,base_url,session)}
     return {"ok":False,"error":"Unknown action"}
 def _agent_touch(cfg,rec,data,save=False):
     now=time.strftime("%Y-%m-%d %H:%M:%S")
     live=AGENT_LIVE.setdefault(rec["id"],{})
-    live.update(last_seen=now,hostname=(data.get("hostname") or live.get("hostname",""))[:80],
+    live.update(ts=time.time(),last_seen=now,hostname=(data.get("hostname") or live.get("hostname",""))[:80],
                 os=(data.get("os") or live.get("os",""))[:80],
                 agent_version=(data.get("agent_version") or live.get("agent_version",""))[:30])
     if save or rec.get("last_seen","")[:13]!=now[:13]:
@@ -2278,19 +2486,31 @@ records — it is stored privately on this NAS and shown masked.</p>
 <button class=ghost onclick=saveSettings(true)>Apply keep-days to all cameras</button></div>
 <p class=muted>Each camera below has its own <b>Keep days</b>, which overrides the default above — moving the slider alone does not change existing cameras. Per-camera <b>Quality</b> (Original / H.265 / Web 720p) is on each camera card; the same settings in the KirraNAS KirraNVR module sync here automatically.</p>
 <div id=camSettings></div></div>
-<div class=card id=stab-agent style=display:none><h3>💻 Desktop Agent — your computer's webcam in KirraNVR</h3>
+<div class=card id=stab-agent style=display:none><span id=desktop-agent></span><h3>💻 Desktop Agent — your computer's webcam in KirraNVR</h3>
 <p class=muted>KirraNVR's own integration: install the small <b>KirraNVR Desktop Agent</b> on a
 Windows/Mac/Linux computer and its webcam (or any connected camera) becomes a KirraNVR camera —
 live view, snapshot and recording to your NAS. Nothing streams until you <b>confirm on that
 desktop</b>, and Pause/Stop there stops it instantly (privacy). Tokens are generated here in
-KirraNVR (KirraNAS does not mint them), shown <b>once</b>, and stored only as a hash — revoke
-any time. Agent download/build instructions: <b>agent/README.md</b> in the KirraNVR repo
-(Windows EXE/MSI built by Rasel for releases).</p>
-<div class=row><label>Token label</label><input id=agentLabel placeholder="e.g. Study PC" size=22>
-<button onclick=createAgentToken()>➕ Create token</button></div>
-<div id=agentTokenOnce></div><div id=agentTokenList class=muted>Loading…</div>
-<p class=muted>Steps: 1) Create a token here and copy it. 2) Run the Desktop Agent on that
-computer, paste the KirraNVR address + token. 3) Pick the camera, confirm — it appears in
+KirraNVR (KirraNAS does not mint them) and stored encrypted; revoke any time.
+Agent download/build instructions: <b>agent/README.md</b> in the KirraNVR repo
+(Windows EXE/MSI built by Rasel for releases). Configure the agent in its browser page:
+<b>http://127.0.0.1:8771/</b> on that desktop (tray → Configure opens it).</p>
+<div class=card style="margin:8px 0"><b>🔑 Agent connection</b>
+<div class=row><label>Agent URL</label><input id=agentUrl readonly size=42>
+<button class=ghost onclick=copyTextEl('agentUrl','Agent URL copied')>📋 Copy</button></div>
+<div id=agentPanelDetails class=muted>Loading…</div>
+<p class=muted id=agentPanelWarning></p>
+<div class=row><label>Desktop label</label><input id=agentLabel placeholder="e.g. Study PC" size=22>
+<button onclick=pairDesktop()>🔗 Pair new desktop (collect token)</button>
+<button class=ghost onclick=createAgentToken()>➕ Create token</button></div>
+<p class=muted><b>Easiest:</b> Pair new desktop → type the one-time code in the agent's
+browser page — it collects and saves its token automatically (code expires in 10 minutes,
+single use). Or create a token and paste it into the agent.</p>
+<div id=agentPairOnce></div><div id=agentTokenOnce></div></div>
+<div id=agentTokenList class=muted>Loading…</div>
+<p class=muted>Steps: 1) Pair (collect token) or create + paste a token. 2) On that computer
+open the agent page <b>http://127.0.0.1:8771/</b> (tray → Configure), enter the KirraNVR
+address above + pairing code/token. 3) Detect cameras, pick one, confirm — it appears in
 Live view. Use HTTPS / Tailscale for the KirraNVR address where possible; the agent warns
 before accepting a self-signed certificate.</p></div>
 <div class=card id=stab-alertcfg style=display:none><h3>Alert delivery</h3>
@@ -2308,23 +2528,23 @@ before accepting a self-signed certificate.</p></div>
 subnets like 192.168.22.0/24 if needed). 2) Pick a suggestion, enter the camera username/password
 (Tapo: create a <b>Camera Account</b> in the Tapo app first), <b>Test</b> shows the live feed, then Add.
 3) Watch and arrange the <b>▶ Live</b> wall; recording, retention and quality are in <b>⚙️ Settings</b>.
-4) Your desktop webcam can join too: Settings → 💻 Desktop Agent → Create token, run the agent
-on that computer and confirm there.</p></div>
+4) Your desktop webcam can join too: Settings → 💻 Desktop Agent → Pair new desktop, type the
+code in the agent's browser page (http://127.0.0.1:8771/ on that computer) and confirm there.</p></div>
 <div class=card id=htab-guide style=display:none><h3>User guide</h3>
 <p class=muted><b>Live:</b> drag tiles, layouts 1×1–8×8 + 6×4/8×4/custom, ↻ refresh finds a camera
 that moved IP. <b>Edit:</b> every tile/card has Edit — name, host/IP, port, credentials, streams,
 ONVIF, room, enabled; recordings survive edits. <b>Other NVRs:</b> Dahua/Hikvision/Reolink/Uniview
 channels become normal cameras (the box must be reachable — LAN or VPN/Tailscale).
 <b>Playback:</b> timeline, full-day play, quick-summary timelapse + MP4 export.
-<b>Desktop Agent:</b> token in Settings, confirm on the desktop, Pause = instant privacy.
+<b>Desktop Agent:</b> Pair/collect token or paste existing token in the agent browser page
+(http://127.0.0.1:8771/), confirm on the desktop, Pause = instant privacy.
 Full guide: <a href="https://github.com/KirraSyncAU/KirraNVR#readme" target=_blank rel=noopener style=color:#e8b64c>github.com/KirraSyncAU/KirraNVR</a>.</p></div>
 <div class=card id=htab-trouble style=display:none><h3>Troubleshooting</h3>
 <p class=muted><b>Camera offline / moved IP:</b> press ↻ on its tile — KirraNVR re-identifies it by
 serial/MAC/UUID. <b>Tapo won't add:</b> create a Camera Account (Tapo app → Advanced) and use those
 credentials, not your Tapo login. <b>Other-brand NVR unreachable:</b> a QR/serial alone cannot stream —
 it must be reachable from KirraNAS (LAN, VPN/Tailscale recommended, or forwarded RTSP).
-<b>Desktop Agent not detected:</b> check the webcam isn't in use by another app; tray → Configure /
-Detect cameras; log at C:\ProgramData\KirraNVRAgent\kirranvr-agent-tray.log on Windows.
+<b>Desktop Agent not detected:</b> check the webcam isn't in use by another app; tray → Configure (opens http://127.0.0.1:8771/); Detect cameras there; log at C:\ProgramData\KirraNVRAgent\kirranvr-agent-tray.log on Windows.
 <b>Still stuck:</b> Help → ⭐ About → Copy system info, then Report an issue (no passwords/tokens
 are copied).</p></div>
 <div class=card id=htab-about style=display:none>
@@ -2344,7 +2564,7 @@ Organisation: <a href="https://github.com/KirraSyncAU" target=_blank rel=noopene
 <p><b>What's new in 0.3.0</b></p>
 <ul class=muted>
 <li>✏️ Edit camera on every tile/card (host/port rewrite, password kept, test preview, recordings preserved)</li>
-<li>💻 Desktop Agent — your webcam in KirraNVR (token, confirm on desktop, tray, pause privacy; Windows BuildKit EXE+MSI)</li>
+<li>💻 Desktop Agent — your webcam in KirraNVR (pair/collect token, loopback browser config, tray, pause privacy; Windows BuildKit EXE+MSI)</li>
 <li>❓ Help → ⭐ About (Kirra standard)</li>
 </ul>
 <p class=muted>Full history: <a href="https://github.com/KirraSyncAU/KirraNVR/blob/main/CHANGELOG.md" target=_blank rel=noopener style=color:#e8b64c>CHANGELOG</a>.
@@ -2356,7 +2576,7 @@ VLAN with no internet where possible.</p>
 </div></section>
 </main>
 <footer style="text-align:center;padding:14px"><button class=ghost style="padding:4px 10px;font-size:12px" onclick="openHelp('about')">KirraNVR <span id=footVer>0.3.0</span> · KirraSyncAU</button></footer><script>
-const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[];
+const $=s=>document.querySelector(s);let cams=[],foundDevs=[],nvrs=[],nvrBrands=[],brands=[],agentTokens=[],agentPanel={},revealTimers={};
 async function api(p,d){const r=await fetch(p,{method:d?'POST':'GET',headers:{'Content-Type':'application/json'},body:d?JSON.stringify(d):undefined});return r.json()}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 /* In-app status: floating toast + dialog — never browser alert/confirm/prompt popups. */
@@ -2414,6 +2634,12 @@ function openHelp(which){which=which||'start';
  document.querySelectorAll('#helpTabs button').forEach(x=>x.classList.toggle('on',x.dataset.htab==which));
  ['start','guide','trouble','about'].forEach(t=>$('#htab-'+t).style.display=t==which?'block':'none');}
 document.querySelectorAll('#helpTabs button').forEach(b=>b.onclick=()=>openHelp(b.dataset.htab));
+function openAgentPanel(){document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.tab=='settings'));
+ document.querySelectorAll('.tabpane').forEach(p=>p.classList.toggle('on',p.id=='pane-settings'));
+ document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x.dataset.stab=='agent'));
+ ['rec','agent','alertcfg'].forEach(x=>$('#stab-'+x).style.display=x=='agent'?'block':'none');
+ const el=document.getElementById('desktop-agent');if(el)el.scrollIntoView();}
+if(location.hash=='#desktop-agent'||location.hash=='#settings-agent')setTimeout(openAgentPanel,300);
 async function copySysInfo(){
  const info=['KirraNVR '+appVersion+(appBuild?' (build '+appBuild+')':''),
   'OS/browser: '+navigator.userAgent,
@@ -2532,7 +2758,7 @@ function renderLive(){
    if(drag&&drag!=el)el.parentNode.insertBefore(drag,el);};});
 }
 async function load(){const s=await api('/api/state');cams=s.cameras;nvrs=s.nvrs||[];nvrBrands=s.nvr_brands||[];
- brands=s.brands||[];agentTokens=s.agent_tokens||[];renderAgentTokens();
+ brands=s.brands||[];agentTokens=s.agent_tokens||[];agentPanel=s.agent_panel||{};renderAgentPanel();renderAgentTokens();
  $('#who').textContent=s.user||'';renderNvrs();
  appVersion=s.version||appVersion;appBuild=s.build||'';
  $('#verChip').textContent='KirraNVR '+appVersion;$('#footVer').textContent=appVersion;
@@ -2819,26 +3045,74 @@ function openEdit(id){const c=cams.find(x=>x.id==id);if(!c)return;
   ev.target.disabled=false;ev.target.textContent='💾 Save changes';
   notify(r);if(r.ok){close();load();}};
  ov.querySelector('#eName').focus();}
+function copyTextEl(id,msg){const el=document.getElementById(id);
+ const v=el.value!==undefined?el.value:el.textContent;
+ navigator.clipboard.writeText(v).then(()=>toast(msg||'Copied'))
+ .catch(()=>toast('Select the text and copy manually','info'));}
+function renderAgentPanel(){const p=agentPanel||{};
+ const url=document.getElementById('agentUrl');if(url)url.value=p.agent_url||location.origin;
+ const d=document.getElementById('agentPanelDetails');if(!d)return;
+ const rows=[['Hostname',p.hostname],['LAN IP',p.lan_ip],['Port',p.port],
+  ['Agent endpoint',p.agent_endpoint],['Tokens',p.token_count],
+  ['Last used',p.last_used||'never'],['Status',p.status]];
+ d.innerHTML='<table>'+rows.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1]??'')}</td></tr>`).join('')+'</table>';
+ const w=document.getElementById('agentPanelWarning');
+ if(w)w.textContent='⚠️ '+(p.warning||'Each desktop gets its own token. Pair/create a token for each computer; do not copy another desktop's token. Reinstalling same desktop: reveal/reuse its existing token.');}
 function renderAgentTokens(){const el=document.getElementById('agentTokenList');if(!el)return;
+ const sso=(agentPanel||{}).reveal_mode=='sso-confirm';
  el.innerHTML=agentTokens.length?agentTokens.map(t=>`<div class=card style="margin:8px 0">
-  <div class=row><b>💻 ${esc(t.label)}</b><span class=muted>${esc(t.token_masked)} · created ${esc(t.created)}
+  <div class=row><b>💻 ${esc(t.label)}</b><span class=muted>created ${esc(t.created)}
   ${t.hostname?' · '+esc(t.hostname):''}${t.os?' · '+esc(t.os):''}
   ${t.agent_version?' · agent '+esc(t.agent_version):''}
-  · last seen ${esc(t.last_seen||'never')}
-  ${t.cameras&&t.cameras.length?' · cameras: '+esc(t.cameras.join(', ')):''}</span>
+  · ${esc(t.status||'')} · last used ${esc(t.last_used||'never')}
+  ${t.cameras&&t.cameras.length?' · cameras: '+esc(t.cameras.join(', ')):''}</span></div>
+  <div class=row><input id=tok-${t.id} readonly size=42 value="••••••••••••••••" aria-label="Agent token hidden">
+  <input id=tokpw-${t.id} type=password size=24 placeholder="${sso?'Type SHOW TOKEN':'Admin password'}">
+  <button class=ghost onclick="togglePw('tokpw-${t.id}')">👁</button>
+  <button onclick="revealAgentToken('${t.id}')">Show existing</button>
+  <button class=ghost onclick="copyTextEl('tok-${t.id}','Token copied')">📋 Copy</button>
+  <button class=ghost onclick="hideAgentToken('${t.id}')">Hide</button></div>
+  ${t.can_show?'':'<p class=muted>Legacy token: cannot show — Generate NEW below and update that desktop.</p>'}
+  ${sso?'<p class=muted>KirraNAS SSO sign-in has no local password: type SHOW TOKEN to reveal (audited).</p>':''}
+  <div class=row><button class=ghost onclick="rotateAgentToken('${t.id}')">Generate NEW (replaces existing)</button>
+  <span class=muted>Warning: agents using the old token stop until updated.</span>
   <span style=flex:1></span><button class=danger onclick="revokeAgentToken('${t.id}')">Revoke</button></div></div>`).join('')
- :'<p>No Desktop Agent tokens yet — create one above for each computer.</p>';}
+ :'<p>No Desktop Agent tokens yet — Pair new desktop above (easiest), or Create token for each computer.</p>';}
+function togglePw(id){const e=document.getElementById(id);e.type=e.type=='password'?'text':'password';}
+function hideAgentToken(id){const e=document.getElementById('tok-'+id);
+ if(e)e.value='••••••••••••••••';clearTimeout(revealTimers[id]);}
+async function revealAgentToken(id){const pw=document.getElementById('tokpw-'+id).value;
+ const r=await api('/api/agent-tokens',{action:'reveal',id,password:pw});
+ if(!r.ok){notify(r);return;}
+ const e=document.getElementById('tok-'+id);e.value=r.token;
+ document.getElementById('tokpw-'+id).value='';
+ clearTimeout(revealTimers[id]);
+ revealTimers[id]=setTimeout(()=>hideAgentToken(id),(r.auto_hide_s||60)*1000);
+ toast(r.message||'Token shown — hides in 60 seconds.');}
+async function rotateAgentToken(id){if(await confirmDlg(
+ 'Generate a NEW token replacing this one? Agents using the old token will stop until you update that desktop.','Generate NEW token')){
+ const r=await api('/api/agent-tokens',{action:'rotate',id});
+ if(!r.ok){notify(r);return;}
+ showTokenOnce(r.token,r.message);load();}}
+function showTokenOnce(token,msg){$('#agentTokenOnce').innerHTML=`<div class=card><b>🔑 Token:</b>
+  <div class=tokenOnce id=agentTokenPlain></div>
+  <div class=row><button class=ghost onclick="copyTextEl('agentTokenPlain','Token copied')">📋 Copy token</button>
+  <span class=muted>${esc(msg||'')} Anyone with this token can add that desktop's camera — keep it private. You can Show existing later with your admin password.</span></div></div>`;
+ $('#agentTokenPlain').textContent=token;}
 async function createAgentToken(){const r=await api('/api/agent-tokens',
  {action:'create',label:$('#agentLabel').value});
  if(!r.ok){notify(r);return;}
- $('#agentTokenOnce').innerHTML=`<div class=card><b>🔑 Copy this token now — shown only once:</b>
-  <div class=tokenOnce id=agentTokenPlain></div>
-  <div class=row><button class=ghost onclick=copyAgentToken()>📋 Copy token</button>
-  <span class=muted>Paste it into the Desktop Agent on that computer. Anyone with this token can add that desktop's camera — keep it private.</span></div></div>`;
- $('#agentTokenPlain').textContent=r.token;toast(r.message);load();}
-async function copyAgentToken(){const t=$('#agentTokenPlain').textContent;
- try{await navigator.clipboard.writeText(t);toast('Token copied');}
- catch(e){toast('Select the token text and copy manually','info');}}
+ showTokenOnce(r.token,r.message);toast(r.message);load();}
+async function pairDesktop(){const r=await api('/api/agent-tokens',
+ {action:'pair_create',label:$('#agentLabel').value});
+ if(!r.ok){notify(r);return;}
+ $('#agentPairOnce').innerHTML=`<div class=card><b>🔗 Pairing code (expires in 10 minutes, single use):</b>
+  <div class=tokenOnce id=agentPairCode style="font-size:28px;letter-spacing:2px"></div>
+  <div class=row><button class=ghost onclick="copyTextEl('agentPairCode','Pairing code copied')">📋 Copy code</button>
+  <span class=muted>On that desktop open the agent page <b>http://127.0.0.1:8771/</b>,
+  enter KirraNVR address <b>${esc(r.agent_url||'')}</b> + this code — the agent collects
+  and saves its token automatically. The token itself is never displayed there.</span></div></div>`;
+ $('#agentPairCode').textContent=r.pairing_code;toast(r.message);}
 async function revokeAgentToken(id){if(await confirmDlg(
  'Revoke this Desktop Agent token? That computer will no longer be able to connect or stream.','Revoke token')){
  const r=await api('/api/agent-tokens',{action:'revoke',id});notify(r);load();}}
@@ -3093,6 +3367,7 @@ class Handler(BaseHTTPRequestHandler):
                 "nvrs":[public_nvr(d,cfg) for d in cfg.get("nvrs",[])],
                 "nvr_brands":[{"id":p["id"],"brand":p["brand"],"note":p["note"]} for p in NVR_PROFILES],
                 "agent_tokens":[public_agent_token(r,cfg) for r in cfg.get("agent_tokens",[])],
+                "agent_panel":agent_panel_info(cfg,public_base(self.headers),self.session()),
                 "audit":(cfg.get("audit") or [])[-30:],
                 "version":VERSION,"build":BUILD,"demo":DEMO})
         if path == "/api/browse":
@@ -3236,6 +3511,12 @@ class Handler(BaseHTTPRequestHandler):
         if length>AGENT_FRAME_MAX+65536:
             return self.send_json({"ok":False,"error":"Request too large"},413)
         raw = self.rfile.read(length) if length>0 else b""
+        if path=="/api/agent/pair":
+            try: data=json.loads(raw or b"{}")
+            except Exception: return self.send_json({"ok":False,"error":"JSON body required"},400)
+            result,code=agent_pair(data,self.client_address[0],
+                                   public_base(self.headers))
+            return self.send_json(result,code)
         if path.startswith("/api/agent/"):
             rec=self._agent_auth()
             if not rec: return self.send_json({"ok":False,"error":"Invalid or revoked Desktop Agent token"},401)
@@ -3295,7 +3576,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/test":
             return self.send_json(test_stream(data.get("url",""),data.get("username",""),data.get("password",""),data.get("sub_rtsp",""),data.get("snapshot_url",""),data.get("name","Camera")))
         if path == "/api/cameras": return self.send_json(camera_action(data))
-        if path == "/api/agent-tokens": return self.send_json(agent_token_action(data))
+        if path == "/api/agent-tokens": return self.send_json(agent_token_action(data,self.session(),self.client_address[0],public_base(self.headers)))
         if path == "/api/nvrs": return self.send_json(nvr_action(data))
         if path == "/api/cameras/refresh": return self.send_json(refresh_cameras(data))
         if path == "/api/layout": return self.send_json(save_layout(data.get("order",[]),data.get("cols",2),data.get("rows",0)))

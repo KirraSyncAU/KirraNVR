@@ -38,7 +38,7 @@
           <File Id="KirraNVRAgentExe" Source="dist\KirraNVRAgent.exe" KeyPath="yes" />
           <Shortcut Id="ConfigureShortcut" Directory="ProgramMenuFolder" Name="KirraNVR Agent Configure"
                     Target="[INSTALLFOLDER]KirraNVRAgent.exe"
-                    Arguments="--gui --config &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent.json&quot;"
+                    Arguments="--configure --config &quot;%ProgramData%\KirraNVRAgent\kirranvr-agent.json&quot;"
                     Icon="KirraNVR.ico" />
         </Component>
         <?if $(var.BundleFfmpeg) = 1?>

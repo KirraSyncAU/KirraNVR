@@ -36,14 +36,14 @@ See `README-BUILD-WINDOWS.md` for the full build + test steps.
   (default keep; MSI `KIRRA_DELETE_DATA=1` deletes).
 - Wizard page / silent params for KirraNVR address + token
   (`/SERVER= /TOKEN=` EXE, `SERVER= TOKEN=` MSI). The camera only
-  streams after **Configure → Detect → confirm** on that desktop.
+  streams after **Configure (browser) → collect/paste token → Detect → confirm** on that desktop.
 - Scheduled task **"KirraNVR Agent"** at logon (interactive user
   session — a webcam needs it, not SYSTEM), headless `--run` with the
   ProgramData config; only streams if configured + confirmed +
   enabled in KirraNVR. Pause file honoured instantly (privacy).
 - Native PowerShell **system tray** (`KirraNVRAgentTray.ps1`,
   ASCII-only, single-instance, balloon on start, log in ProgramData,
-  periodic re-assert): Status / Open KirraNVR / Configure-Detect /
+  periodic re-assert): Status / Open KirraNVR / Configure (browser page) /
   Pause-Resume camera / Logs / Update check / Restart agent /
   Uninstall / Exit tray. Auto-start via common Startup shortcut +
   HKLM Run; post-install ticks checked by default. Exiting the tray

@@ -29,10 +29,10 @@ Build directly instead: `agent\windows-installer\Build-KirraNVRAgent.cmd`.
 
 1. Run Setup (or MSI) as admin on the test PC. Fresh install asks for
    KirraNVR address + token (KirraNVR → Settings → Desktop Agent →
-   Create token, shown once) — or leave blank and configure after.
+   Pair new desktop (collect token) or Create token / Show existing) — or leave blank and configure after.
    Upgrade keeps config/token/confirmed camera.
 2. Keep both post-install ticks (checked by default): **Configure**
-   + **Start KirraNVR Agent tray icon**. In Configure: Detect
+   + **Start KirraNVR Agent tray icon**. In Configure (browser page http://127.0.0.1:8771/): collect/paste token, Detect
    cameras → pick webcam → confirm. Nothing streams before confirm.
 3. KirraNVR should show your desktop webcam as a live tile; let it
    record, check Playback. Scheduled task **KirraNVR Agent** runs it
@@ -45,7 +45,7 @@ Build directly instead: `agent\windows-installer\Build-KirraNVRAgent.cmd`.
    A balloon "KirraNVR Agent - Tray icon running" should appear.
 2. Click the **^ arrow** near the clock: KirraNVR Agent icon should be
    there (Windows 11 hides new icons in overflow) — drag it out to pin.
-3. Right-click icon: Status / Open KirraNVR / Configure-Detect /
+3. Right-click icon: Status / Open KirraNVR / Configure (browser page) /
    Pause camera (privacy) / Logs / Update check / Restart agent /
    Uninstall / Exit tray. Pause → KirraNVR tile shows paused, no
    frozen frame. Resume → live again.

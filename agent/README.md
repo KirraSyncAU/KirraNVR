@@ -11,9 +11,13 @@ Copyright contact: KirraSyncAU@gmail.com · MIT licence.
 
 ## How it works (privacy first)
 
-1. In KirraNVR: **Settings → 💻 Desktop Agent → Create token**. Copy the
-   token — it is shown once; KirraNVR stores only its hash. (KirraNAS
-   does not mint these tokens; KirraNVR generates its own.)
+Configure opens a **loopback browser page** like the Backup app:
+**http://127.0.0.1:8771/** on that desktop only (tray → Configure,
+Start Menu, or `--configure`). Pair/collect token or paste existing
+token, Test connection, Detect cameras, confirm, Pause/Resume/Stop,
+Help → About. The token is masked there and never displayed.
+
+1. In KirraNVR: **Settings → 💻 Desktop Agent → Pair new desktop (collect token)** for a one-time code (10 min), or Create token / Show existing + Copy. (KirraNAS does not mint these tokens; KirraNVR generates its own, encrypted at rest.)
 2. Run the Desktop Agent on the computer whose camera you want to add.
 3. Paste the KirraNVR address + token, **Detect cameras**, pick one,
    and confirm. Only then does it register in KirraNVR and stream.
@@ -46,7 +50,7 @@ Install as admin (Program Files; config/token/logs in
 about deleting data). Post-install ticks checked by default:
 Configure + tray icon. Scheduled task **KirraNVR Agent** at logon
 (only streams if configured + confirmed + enabled); native tray with
-Status / Open KirraNVR / Configure-Detect / Pause-Resume (privacy) /
+Status / Open KirraNVR / Configure (browser page) / Pause-Resume (privacy) /
 Logs / Update check / Restart / Uninstall / Exit. Outbound to
 KirraNVR only (LAN/Tailscale), no inbound firewall rule.
 
